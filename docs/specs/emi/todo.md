@@ -19,9 +19,13 @@ Ordered. Tick as they land; each stage ends with its own gate run and commit on 
 - [ ] `db/migrations/000012_emi_plans.up.sql` (table + identity unique index + user index)
 - [ ] `db/migrations/000012_emi_plans.down.sql`
 - [ ] `internal/model/emi_plan.go` — plan, request, response, totals, status constants
+- [ ] `transaction_id` column + partial unique index in `000012`
+- [ ] `idx_emi_plans_txn` free on delete (deleting a plan clears the transaction's chip)
 - [ ] `internal/repo/emi_plan.go` interface
 - [ ] `internal/repo/sqlite/emi_plan.go` — create, get, list(status, account), rename, close, reopen, delete, `UpsertMany`
-- [ ] Repo tests: identity upsert (insert then update), list filters, user scoping
+- [ ] `AttachTransaction` / `DetachTransaction` / `ByTransaction`
+- [ ] `internal/repo/sqlite/transaction.go` — plan id for a page of transactions in one query
+- [ ] Repo tests: identity upsert (insert then update), list filters, user scoping, unique conversion
 
 ## 3 · Service
 
@@ -31,14 +35,17 @@ Ordered. Tick as they land; each stage ends with its own gate run and commit on 
 - [ ] Close/reopen/delete guards
 - [ ] Upsert preserves `name`, `closed_at`, `closed_reason`, `created_at`
 - [ ] Tests: delete-open 409 · close-closed 409 · completed derivation · rename survives re-import
+- [ ] Manual-plan derivation: pending = instalments whose date has passed, `last_emi_on = first + (n − 1) months`
+- [ ] Conversion guards: same transaction twice 409; deleting the plan frees the transaction
+- [ ] Test: account and ledger totals identical before/after a conversion
 
 ## 4 · API
 
 - [ ] `internal/server/emis.go` — eight handlers
 - [ ] `?status=open|closed|all` validated, `400` on anything else
 - [ ] Router wiring + auth
-- [ ] `internal/openapi/spec.go` — paths, schemas, `409`/`400` responses
-- [ ] Handler tests: 400 status · 409 delete-open · import returns `{created, updated}`
+- [ ] `internal/openapi/spec.go` — paths, schemas, `409`/`400` responses, `transactionId`, `linkedEmiPlanId`
+- [ ] Handler tests: 400 status · 409 delete-open · import returns `{created, updated}` · conversion returns the plan id
 
 ## 5 · Frontend page
 
@@ -53,7 +60,18 @@ Ordered. Tick as they land; each stage ends with its own gate run and commit on 
 - [ ] Close / Reopen / Delete with confirm dialogs; Delete only offered when closed
 - [ ] Empty state with no invented numbers
 
-## 6 · Import integration
+## 6 · Convert from a transaction
+
+- [ ] `ConvertToEmiDialog.vue`: EMI amount, instalments, first EMI date, optional rate
+- [ ] Prefill `amount ÷ instalments` and the same day next month
+- [ ] Live preview in the dialog: total, last date, “₹x a month for n months”
+- [ ] Transaction actions menu: `Make it an EMI`, only for a debit on a credit-card account without a plan
+- [ ] `EMI` chip on a transaction row that has one, opening the plan
+- [ ] Plan card shows “from <purchase>, <date>” with a link back to the transaction
+- [ ] `PATCH` attaches / changes / clears the purchase from the plan
+- [ ] Dialog states plainly that nothing moves and no total changes
+
+## 7 · Import integration
 
 - [ ] Preview step: "EMI plans found — N" with the printed figures
 - [ ] `Save these plans` toggle, on by default
@@ -61,7 +79,7 @@ Ordered. Tick as they land; each stage ends with its own gate run and commit on 
 - [ ] Partial failure reported as its own line, transactions not rolled back
 - [ ] Real PDF: 42 rows **and** 1 plan in the same import
 
-## 7 · Card page + sidebar
+## 8 · Card page + sidebar
 
 - [ ] `AccountDetailView.vue` EMI block (credit card, ≥1 open plan)
 - [ ] Rows static, one `View all →` to `/emis?account={id}`
@@ -69,7 +87,7 @@ Ordered. Tick as they land; each stage ends with its own gate run and commit on 
 - [ ] Archived card: block renders read-only
 - [ ] `AppSidebar.vue` + `sidebar.ts`: `EMIs` row, open-count badge, always present
 
-## 8 · Verification
+## 9 · Verification
 
 - [ ] `gofmt -l cmd internal migrate.go` prints nothing
 - [ ] `go vet ./...` · `go build ./...` · `go test ./...` · `govulncheck ./...`
@@ -77,5 +95,6 @@ Ordered. Tick as they land; each stage ends with its own gate run and commit on 
 - [ ] `vue-tsc --noEmit` · `vitest run` · `vite build`
 - [ ] Screenshots 1440 + 390, both themes: `/emis` open, `/emis` closed, `/emis` empty, card-page block, import preview
 - [ ] Live contract: import twice → one plan with the name kept; `DELETE` open → 409; close → delete → 204
+- [ ] Live contract: convert a transaction → plan created, ledger sum unchanged, second convert → 409
 - [ ] Import a statement with no EMI table → nothing created
 - [ ] Spec updated wherever a decision changed during the build

@@ -24,7 +24,7 @@ closed --(Delete)--> gone
 - **Delete** is only allowed on a closed plan. The server refuses an open one with `409`, mirroring the account rule:
   a live plan is not erased in one click.
 
-Status is **derived, never stored**: a plan is closed when `closed_at` is set *or* `last_emi_on` is in the past. No
+Status is **derived, never stored**: a plan is closed when `closed_at` is set _or_ `last_emi_on` is in the past. No
 job, no cron, no nightly flag to go stale.
 
 ## Data
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS emi_plans (
   first_emi_on        TEXT NOT NULL,            -- YYYY-MM-DD
   last_emi_on         TEXT NOT NULL,            -- YYYY-MM-DD
   source              TEXT NOT NULL DEFAULT 'import',
+  transaction_id      TEXT NULL,               -- the purchase this plan came from
   closed_at           TEXT NULL,
   closed_reason       TEXT NULL,                -- 'completed' | 'closed early'
   created_at          TEXT NOT NULL,
@@ -58,7 +59,13 @@ CREATE TABLE IF NOT EXISTS emi_plans (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_emi_plans_identity
   ON emi_plans (user_id, account_id, first_emi_on, total_amount);
 CREATE INDEX IF NOT EXISTS idx_emi_plans_user ON emi_plans (user_id, account_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_emi_plans_txn
+  ON emi_plans (user_id, transaction_id) WHERE transaction_id IS NOT NULL;
 ```
+
+`transaction_id` is the optional link to the purchase the plan was made from. Imported plans leave it `NULL` —the
+statement prints a description, not a reference, so a plan cannot be matched to its purchase without guessing. It
+has the same shape as `linkedTransferId` on a transaction, and the same role: a plan that knows where it came from.
 
 `down.sql` drops both indexes and the table. Timestamps are the same text stamps as every other table (`nowGoTS()`).
 
@@ -69,8 +76,8 @@ none of which the user can rename, and all of which the statement prints.
 
 On import the row is upserted:
 
-| Updated from the statement | Never touched after creation |
-| --- | --- |
+| Updated from the statement                                                                                     | Never touched after creation                                 |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | `instalments_pending`, `remaining_amount`, `emi_amount`, `instalments_total`, `last_emi_on`, `statement_label` | `name`, `source`, `created_at`, `closed_at`, `closed_reason` |
 
 So next month's statement moves `2 pending` to `1 pending` without undoing your rename, and a plan you closed early
@@ -97,22 +104,47 @@ The table is found and read **from the printed header row**, like the transactio
 The EMI table is **not** part of the transaction column mapping: it has its own header and its own shape, so the
 Mapping step is untouched.
 
+## Converting a transaction (the manual path)
+
+A purchase already in the ledger can become a plan without a statement. This is the fallback for a card that prints no
+EMI table, and the way to record a conversion you made at the bank after the statement was written.
+
+**It is shaped like a transfer and it is not one.** A transfer links two transactions and _moves money_ — the link
+creates a second row and changes both balances. A conversion links one transaction and **moves nothing**: the purchase
+is already the expense, the instalments are already debits in the ledger, and the plan is a description of them.
+Nothing is credited back, no adjustment row is invented, no total changes.
+
+- Offered from a transaction's own actions, only when it is a `DEBIT` on a `CREDIT_CARD` account and no plan already
+  points at it. One plan per transaction, enforced by the partial unique index.
+- The dialog asks only what a statement would print and the app cannot infer: **EMI amount**, **instalments**,
+  **first EMI date**, and an optional interest rate. It prefills `amount ÷ instalments` and the same day next month.
+- A manual plan has no printed pending count, so **pending is derived from its dates**: an instalment counts as paid
+  once its date has passed. `remaining = emi_amount × pending`, and `last_emi_on = first + (n − 1) months`.
+- The plan shows where it came from (`from Tripstacc, 5 May`), and the transaction carries an **EMI** chip in the
+  ledger that opens the plan. `WireTxn` gains `linkedEmiPlanId` beside `linkedTransferId`.
+- `PATCH /api/emis/{id}` may attach, change or clear `transactionId` later; the purchase itself is never modified.
+
+**Never auto-matched.** An imported plan is not tied to a purchase by amount or date: two plans can share a total and
+an EMI date, and a wrong guess is worse than no link.
+
 ## API
 
-| Method | Path | Behaviour |
-| --- | --- | --- |
-| `GET` | `/api/emis` | `?status=open\|closed\|all` (default `open`) and `?account={id}`. Any other status is a `400`. Returns plans plus `totals` for the filtered set. |
-| `GET` | `/api/emis/{id}` | One plan. |
-| `POST` | `/api/emis` | Manual plan (the fallback when a statement has no table). |
-| `PATCH` | `/api/emis/{id}` | `name` only in v1. Amounts are statement facts, not user facts. |
-| `POST` | `/api/emis/{id}/close` | Sets `closed_at` + reason. `409` when already closed. |
-| `POST` | `/api/emis/{id}/reopen` | Clears `closed_at`. `409` when no manual close. |
-| `DELETE` | `/api/emis/{id}` | `204` when closed, `409` when open. |
-| `POST` | `/api/emis/import` | `{ accountId, plans[] }`, upserted by identity. Returns `{ created, updated, planIds }`. |
+| Method   | Path                    | Behaviour                                                                                                                                        |
+| -------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET`    | `/api/emis`             | `?status=open\|closed\|all` (default `open`) and `?account={id}`. Any other status is a `400`. Returns plans plus `totals` for the filtered set. |
+| `GET`    | `/api/emis/{id}`        | One plan.                                                                                                                                        |
+| `POST`   | `/api/emis`             | Manual plan. Optional `transactionId` — the purchase it came from.                                                                               |
+| `PATCH`  | `/api/emis/{id}`        | `name`; `transactionId` to attach, change or clear the purchase. Amounts are statement facts, not user facts.                                    |
+| `POST`   | `/api/emis/{id}/close`  | Sets `closed_at` + reason. `409` when already closed.                                                                                            |
+| `POST`   | `/api/emis/{id}/reopen` | Clears `closed_at`. `409` when no manual close.                                                                                                  |
+| `DELETE` | `/api/emis/{id}`        | `204` when closed, `409` when open.                                                                                                              |
+| `POST`   | `/api/emis/import`      | `{ accountId, plans[] }`, upserted by identity. Returns `{ created, updated, planIds }`.                                                         |
 
 `GET /api/emis` returns a `totals` object — `openCount`, `closedCount`, `remaining`, `perMonth`, `freeFrom` — so the
 page's three headline numbers are the server's arithmetic, not the client's. Ids stay plain strings; everything stays
 scoped by `user_id`.
+
+A transaction that a plan points at answers with `linkedEmiPlanId`, so the ledger can mark it without a second call.
 
 ## Page — `/emis`
 
@@ -178,7 +210,8 @@ One `EMIs` row under the account list, badge = open count, quiet at zero, always
 ## Out of scope
 
 Loan accounts and their EMIs (stage 2), prepayment, per-instalment links from a plan to its two ledger rows, EMI
-conversion from inside the app, interest-saved calculators, MCP tools, and editing amounts after import.
+conversion from inside the app, interest-saved calculators, MCP tools, editing amounts after import, auto-matching an
+imported plan to the purchase that produced it, and generating transactions from a plan.
 
 ## Success
 
@@ -190,3 +223,6 @@ conversion from inside the app, interest-saved calculators, MCP tools, and editi
 5. A plan whose last date has passed shows under `Closed` with no job running.
 6. `DELETE` on an open plan returns `409`; on a closed plan `204` — proven by a test.
 7. The card page shows the block only when the card has an open plan, and never duplicates what `/emis` owns.
+8. Converting a transaction creates one plan, sets `linkedEmiPlanId` on that transaction, and changes **no** total and
+   **no** balance — proven by a test that compares the ledger sum before and after.
+9. Converting the same transaction twice returns `409`; deleting the plan frees the transaction to be converted again.
