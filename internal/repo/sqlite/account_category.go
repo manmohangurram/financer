@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	cursorlib "github.com/mohan9182/financer/internal/cursor"
+	"github.com/mohan9182/financer/internal/model"
 	"github.com/mohan9182/financer/internal/repo"
 )
 
@@ -43,9 +44,11 @@ func (r *AccountRepo) Create(userID, bankName, nickname, accountType, endingNumb
 	}, nil
 }
 
+const accountColumns = "id, bank_name, nickname, balance, type, ending_numbers, total_credit, total_debit, created_at, archived_at"
+
 func (r *AccountRepo) GetByID(userID, id string) (*repo.AccountRow, error) {
 	return r.scanAccount(r.db.QueryRow(
-		"SELECT id, bank_name, nickname, balance, type, ending_numbers, created_at FROM accounts WHERE id = ? AND user_id = ?", id, userID,
+		"SELECT "+accountColumns+" FROM accounts WHERE id = ? AND user_id = ?", id, userID,
 	))
 }
 
@@ -73,9 +76,45 @@ func (r *AccountRepo) Delete(userID, id string) (bool, error) {
 	return n > 0, nil
 }
 
-func (r *AccountRepo) List(userID string) ([]*repo.AccountRow, error) {
+// Archive marks the account archived. It is idempotent; the service decides
+// whether a second archive is an error.
+func (r *AccountRepo) Archive(userID, id string) (*repo.AccountRow, error) {
+	if _, err := r.db.Exec(
+		"UPDATE accounts SET archived_at = ? WHERE id = ? AND user_id = ? AND archived_at IS NULL",
+		nowGoTS(), id, userID,
+	); err != nil {
+		return nil, err
+	}
+	return r.GetByID(userID, id)
+}
+
+// Restore puts an archived account back into the current picture.
+func (r *AccountRepo) Restore(userID, id string) (*repo.AccountRow, error) {
+	if _, err := r.db.Exec(
+		"UPDATE accounts SET archived_at = NULL WHERE id = ? AND user_id = ?",
+		id, userID,
+	); err != nil {
+		return nil, err
+	}
+	return r.GetByID(userID, id)
+}
+
+// accountScope turns the requested status into the SQL predicate that scopes
+// the list. The server decides what a status means; the client only asks.
+func accountScope(status model.AccountStatus) string {
+	if status == model.AccountStatusArchived {
+		return "archived_at IS NOT NULL"
+	}
+	return "archived_at IS NULL"
+}
+
+func (r *AccountRepo) List(userID string, status model.AccountStatus) ([]*repo.AccountRow, error) {
+	order := "created_at DESC"
+	if status == model.AccountStatusArchived {
+		order = "archived_at DESC, id DESC"
+	}
 	rows, err := r.db.Query(
-		"SELECT id, bank_name, nickname, balance, type, ending_numbers, created_at FROM accounts WHERE user_id = ? ORDER BY created_at DESC", userID,
+		"SELECT "+accountColumns+" FROM accounts WHERE user_id = ? AND "+accountScope(status)+" ORDER BY "+order, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -93,11 +132,11 @@ func (r *AccountRepo) List(userID string) ([]*repo.AccountRow, error) {
 }
 
 // ListPage returns one keyset page of accounts plus the next token.
-func (r *AccountRepo) ListPage(userID string, limit int64, cursor *repo.AccountCursor) ([]*repo.AccountRow, string, error) {
+func (r *AccountRepo) ListPage(userID string, status model.AccountStatus, limit int64, cursor *repo.AccountCursor) ([]*repo.AccountRow, string, error) {
 	if limit < 1 {
 		limit = 100
 	}
-	query := "SELECT id, bank_name, nickname, balance, type, ending_numbers, CAST(created_at AS TEXT) FROM accounts WHERE user_id = ?"
+	query := "SELECT id, bank_name, nickname, balance, type, ending_numbers, total_credit, total_debit, CAST(created_at AS TEXT), archived_at FROM accounts WHERE user_id = ? AND " + accountScope(status)
 	args := []any{userID}
 	if cursor != nil {
 		query += " AND (created_at < ? OR (created_at = ? AND id < ?))"
@@ -132,21 +171,21 @@ func (r *AccountRepo) ListPage(userID string, limit int64, cursor *repo.AccountC
 
 func (r *AccountRepo) SumBalance(userID string) (float64, error) {
 	var total float64
-	if err := r.db.QueryRow("SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE user_id = ?", userID).Scan(&total); err != nil {
+	if err := r.db.QueryRow("SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE user_id = ? AND archived_at IS NULL", userID).Scan(&total); err != nil {
 		return 0, err
 	}
 	return total, nil
 }
 
 func (r *AccountRepo) SumTotals(userID string) (credit, debit float64, err error) {
-	err = r.db.QueryRow("SELECT COALESCE(SUM(total_credit), 0), COALESCE(SUM(total_debit), 0) FROM accounts WHERE user_id = ?", userID).Scan(&credit, &debit)
+	err = r.db.QueryRow("SELECT COALESCE(SUM(total_credit), 0), COALESCE(SUM(total_debit), 0) FROM accounts WHERE user_id = ? AND archived_at IS NULL", userID).Scan(&credit, &debit)
 	return
 }
 
 func (r *AccountRepo) scanAccount(row *sql.Row) (*repo.AccountRow, error) {
 	var a repo.AccountRow
-	var ending sql.NullString
-	if err := row.Scan(&a.ID, &a.BankName, &a.Nickname, &a.Balance, &a.AccountType, &ending, &a.CreatedAt); err != nil {
+	var ending, archived sql.NullString
+	if err := row.Scan(&a.ID, &a.BankName, &a.Nickname, &a.Balance, &a.AccountType, &ending, &a.TotalCredit, &a.TotalDebit, &a.CreatedAt, &archived); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -155,17 +194,23 @@ func (r *AccountRepo) scanAccount(row *sql.Row) (*repo.AccountRow, error) {
 	if ending.Valid {
 		a.EndingNumbers = &ending.String
 	}
+	if archived.Valid {
+		a.ArchivedAt = &archived.String
+	}
 	return &a, nil
 }
 
 func scanAccountRow(rows *sql.Rows) (*repo.AccountRow, error) {
 	var a repo.AccountRow
-	var ending sql.NullString
-	if err := rows.Scan(&a.ID, &a.BankName, &a.Nickname, &a.Balance, &a.AccountType, &ending, &a.CreatedAt); err != nil {
+	var ending, archived sql.NullString
+	if err := rows.Scan(&a.ID, &a.BankName, &a.Nickname, &a.Balance, &a.AccountType, &ending, &a.TotalCredit, &a.TotalDebit, &a.CreatedAt, &archived); err != nil {
 		return nil, err
 	}
 	if ending.Valid {
 		a.EndingNumbers = &ending.String
+	}
+	if archived.Valid {
+		a.ArchivedAt = &archived.String
 	}
 	return &a, nil
 }

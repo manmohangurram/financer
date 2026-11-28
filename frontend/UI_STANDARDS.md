@@ -39,19 +39,19 @@ uppercase, `0.1em` tracking, `--ink-mute`.
 
 Every page composes these; a page never re-declares a card, table, chart or page head.
 
-| Component       | Use                                                                                             |
-| --------------- | ----------------------------------------------------------------------------------------------- |
-| `AppPageHeader` | eyebrow + title + actions. `SectionHeader` is a thin alias of it.                               |
-| `AppFolio`      | a card: hairline head, body, optional footer.                                                   |
-| `AppMoneyBand`  | the opening band of Accounts and Spending: one figure, a row of facts, one bar, one note.       |
-| `AppDateRange`  | the period control: the dates on screen are the button; the popup is a two-click calendar.      |
-| `AppTable`      | every list of money: tracked head, margin column, empty slot, footer slot.                      |
-| `AppPager`      | the one pager: `Prev` · `Page n of m` · `Next`. No row counts, no numbered strip.               |
-| `AppChart`      | every chart: `area` \| `line`, Nocturne grid, axis in mono, accent series, dashed average rule. |
-| `AppButton`     | solid / outline / quiet / danger / icon. Solid is the one primary action per view.              |
-| `AppStat`       | label + mono figure + note, for stat bands.                                                     |
-| `AppStamp`      | the only pill: mono caps, tinted by meaning.                                                    |
-| `AppEmpty`      | the empty state of every async surface.                                                         |
+| Component       | Use                                                                                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AppPageHeader` | eyebrow + title + actions. `SectionHeader` is a thin alias of it.                                                                                                                                      |
+| `AppFolio`      | a card: hairline head, body, optional footer.                                                                                                                                                          |
+| `AppMoneyBand`  | the opening band of Accounts and Spending: one figure, a row of facts, one bar, one note.                                                                                                              |
+| `AppDateRange`  | the period control: the dates on screen are the button; the popup is a two-click calendar.                                                                                                             |
+| `AppTable`      | every list of money: tracked head, margin column, empty slot, footer slot.                                                                                                                             |
+| `AppPager`      | the one pager: `Prev` · `Page n of m` · `Next`. No row counts, no numbered strip.                                                                                                                      |
+| `AppChart`      | every chart: `area` \| `line`, Nocturne grid, axis in mono, accent series, dashed average rule.                                                                                                        |
+| `AppButton`     | solid / outline / quiet / positive / caution / danger / icon. Solid is the one primary action per view; positive (credit) puts something back, caution (stamp) retires it, danger (debit) destroys it. |
+| `AppStat`       | label + mono figure + note, for stat bands.                                                                                                                                                            |
+| `AppStamp`      | the only pill: mono caps, tinted by meaning.                                                                                                                                                           |
+| `AppEmpty`      | the empty state of every async surface.                                                                                                                                                                |
 
 ## N.3 Rules
 

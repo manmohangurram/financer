@@ -3,7 +3,9 @@ import LoginView from '@/views/LoginView.vue';
 import SignupView from '@/views/SignupView.vue';
 import DashboardView from '@/views/DashboardView.vue';
 import AccountsView from '@/views/AccountsView.vue';
-import AccountsManageView from '@/views/AccountsManageView.vue';
+import ArchivedAccountsView from '@/views/ArchivedAccountsView.vue';
+import ImportStatementView from '@/views/ImportStatementView.vue';
+import AccountDetailView from '@/views/AccountDetailView.vue';
 import SpendingView from '@/views/SpendingView.vue';
 import RulesView from '@/views/RulesView.vue';
 import CategoriesView from '@/views/CategoriesView.vue';
@@ -22,7 +24,9 @@ const router = createRouter({
         { path: '', redirect: '/dashboard' },
         { path: 'dashboard', name: 'dashboard', component: DashboardView },
         { path: 'accounts', name: 'accounts', component: AccountsView },
-        { path: 'accounts/manage', name: 'accounts-manage', component: AccountsManageView },
+        { path: 'accounts/archived', name: 'accounts-archived', component: ArchivedAccountsView },
+        { path: 'accounts/import', name: 'accounts-import', component: ImportStatementView },
+        { path: 'accounts/:id', name: 'account-detail', component: AccountDetailView },
         { path: 'accounts/spending', name: 'spending', component: SpendingView },
         { path: 'accounts/rules', name: 'rules', component: RulesView },
         { path: 'accounts/categories', name: 'categories', component: CategoriesView },

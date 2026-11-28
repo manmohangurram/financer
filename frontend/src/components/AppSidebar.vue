@@ -7,7 +7,8 @@ import { accounts as accountsApi } from '@/lib/api/client';
 import Popover from '@/components/Popover.vue';
 import { NAV_SECTIONS, resolveActiveHref, sliceAccounts } from '@/lib/utils/sidebar';
 import { formatCurrency } from '@/lib/utils/format';
-import { Settings2, LogOut, ChevronUp, PanelLeftClose, PanelLeftOpen, Sun, Moon } from '@lucide/vue';
+import { isDebt } from '@/lib/utils/accountType';
+import { Settings2, LogOut, ChevronUp, PanelLeftClose, PanelLeftOpen, Sun, Moon, Archive } from '@lucide/vue';
 import { current as themeMode, resolved as themeResolved, applyTheme } from '@/lib/theme';
 
 const props = defineProps<{ open: boolean }>();
@@ -21,7 +22,8 @@ const auth = useAuthStore();
 const accountStore = useAccountsStore();
 
 const userMenuOpen = ref(false);
-const accountList = ref<{ id: string; nickname?: string; bankName?: string; balance?: number }[]>([]);
+const accountList = ref<{ id: string; nickname?: string; bankName?: string; balance?: number; type?: string }[]>([]);
+const archivedCount = ref(0);
 
 // Below lg there is no room for the full sidebar, so it becomes a drawer (the
 // mobile bar in AppLayout drives it) and starts collapsed.
@@ -48,7 +50,15 @@ const userInitials = computed(() =>
 );
 
 const isDark = computed(() => themeResolved.value === 'dark');
-const isNegative = (balance?: number) => (balance ?? 0) < 0;
+
+// Red means "you owe". A debt account — credit card or loan — is owed while it
+// carries any balance at all and goes neutral at zero; any other account is red
+// only when it is overdrawn.
+const isOwed = (acc: { type?: string; balance?: number }) => {
+  const balance = acc.balance ?? 0;
+  if (isDebt(acc.type || '')) return Math.abs(balance) > 0.005;
+  return balance < 0;
+};
 
 function accountLabel(acc: { nickname?: string; bankName?: string }): string {
   return acc.nickname || acc.bankName || 'Account';
@@ -85,8 +95,7 @@ function closeDrawer() {
 }
 
 function goToAccount(id: string) {
-  accountStore.select(id);
-  router.push('/accounts');
+  router.push(`/accounts/${id}`);
   closeDrawer();
 }
 
@@ -97,8 +106,12 @@ function handleLogout() {
 
 async function loadAccounts() {
   try {
-    const resp = await accountsApi().listAccounts({});
-    accountList.value = resp.accounts || [];
+    const [active, archived] = await Promise.all([
+      accountsApi().listAccounts({}),
+      accountsApi().listAccounts({ status: 'archived' })
+    ]);
+    accountList.value = active.accounts || [];
+    archivedCount.value = (archived.accounts || []).length;
   } catch {
     // The nav is still usable without the balance list.
   }
@@ -195,7 +208,7 @@ onUnmounted(() => {
         </router-link>
       </template>
 
-      <template v-if="accountList.length">
+      <template v-if="accountList.length || archivedCount || !collapsed">
         <div v-if="collapsed" class="mx-auto my-3 h-px w-6 bg-rule"></div>
         <div v-else class="px-2 pb-1.5 pt-5 text-label font-medium uppercase tracking-[0.1em] text-ink-faint">
           Accounts
@@ -210,7 +223,7 @@ onUnmounted(() => {
             :aria-label="accountTitle(acc)"
             class="relative mx-auto my-1 flex h-10 w-10 items-center justify-center lg:h-7 lg:w-7 rounded-[8px] border text-[10px] font-semibold uppercase transition-colors"
             :class="[
-              isNegative(acc.balance) ? 'border-debit/40 text-debit' : 'border-rule text-ink-soft',
+              isOwed(acc) ? 'border-debit/40 text-debit' : 'border-rule text-ink-soft',
               accountStore.state.selectedAccountId === acc.id
                 ? 'bg-page-sunk ring-2 ring-accent/60'
                 : 'bg-page hover:bg-page-sunk'
@@ -220,10 +233,19 @@ onUnmounted(() => {
             {{ accountInitials(acc) }}
             <span
               class="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-paper"
-              :class="isNegative(acc.balance) ? 'bg-debit' : 'bg-credit'"
+              :class="isOwed(acc) ? 'bg-debit' : 'bg-credit'"
               aria-hidden="true"
             ></span>
           </button>
+          <router-link
+            to="/accounts/archived"
+            class="mx-auto my-1 flex h-10 w-10 items-center justify-center rounded-[8px] text-ink-mute transition-colors hover:bg-page-sunk hover:text-ink lg:h-7 lg:w-7"
+            :title="`Archived accounts${archivedCount ? ` · ${archivedCount}` : ''}`"
+            :aria-label="`Archived accounts${archivedCount ? `, ${archivedCount}` : ''}`"
+            @click="closeDrawer"
+          >
+            <Archive class="h-4 w-4" aria-hidden="true" />
+          </router-link>
         </template>
 
         <template v-else>
@@ -235,12 +257,9 @@ onUnmounted(() => {
             :class="accountStore.state.selectedAccountId === acc.id ? 'bg-page-sunk' : 'hover:bg-page-sunk/70'"
             @click="goToAccount(acc.id)"
           >
-            <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full"
-              :class="isNegative(acc.balance) ? 'bg-debit' : 'bg-credit'"
-            ></span>
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="isOwed(acc) ? 'bg-debit' : 'bg-credit'"></span>
             <span class="min-w-0 flex-1 truncate text-[13px] text-ink-soft">{{ acc.nickname || acc.bankName }}</span>
-            <span class="num shrink-0 text-[11.5px]" :class="isNegative(acc.balance) ? 'text-debit' : 'text-credit'">
+            <span class="num shrink-0 text-[11.5px]" :class="isOwed(acc) ? 'text-debit' : 'text-credit'">
               {{ formatCurrency(acc.balance ?? 0) }}
             </span>
           </button>
@@ -251,6 +270,15 @@ onUnmounted(() => {
             @click="closeDrawer"
           >
             +{{ accountSlice.more }} more
+          </router-link>
+          <router-link
+            to="/accounts/archived"
+            class="mt-1 flex h-8 w-full items-center gap-2.5 rounded-control px-2 text-left text-[12.5px] text-ink-mute transition-colors hover:bg-page-sunk/70 hover:text-ink"
+            @click="closeDrawer"
+          >
+            <Archive class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate">Archived</span>
+            <span v-if="archivedCount" class="num shrink-0 text-[11px] text-ink-faint">{{ archivedCount }}</span>
           </router-link>
         </template>
       </template>

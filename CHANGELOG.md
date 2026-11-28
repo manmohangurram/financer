@@ -6,6 +6,47 @@ versions are [SemVer](https://semver.org/spec/v2.0.0.html) and release tags are 
 Entries are grouped by theme. An entry starts at the first tag it appeared in; earlier history lives in the
 git log (`git log --oneline v0.7.0..v0.8.0`).
 
+## [0.17.0] — 2026-11-28
+
+### Added
+
+- **Statement import is a page, in three steps.** `/accounts/import` replaces the four-step modal:
+  **File → Mapping → Preview**. The box is one fixed size on desktop and on a phone, so nothing
+  jumps between steps, and only the saved-template list scrolls inside it.
+- **Read any statement whose columns are printed.** The reader takes the PDF's own header row and
+  nothing else. Verified against a credit card (one amount column with `DR`/`CR` welded to the
+  number, no balance) and a bank account (two amount columns, reference, running balance that must
+  reconcile) — 42 and 997 rows respectively, both matching the statements' own totals.
+- **Templates as tiles.** Each saved mapping is a tile: name on the left, one match bar per column
+  it needs on the right. A template is selectable only when the file prints every column it names,
+  and it says which one is missing when it does not. The best fit is chosen for you.
+- **A template is written on import, never before.** Its name is typed inside the New-mapping tile;
+  an empty name imports once without remembering anything. There is no Save button.
+- **Archive accounts.** An account can be retired: it leaves balances, net worth, the sidebar and
+  every list, while its transactions stay and stay readable. `/accounts/archived` lists retired
+  accounts and each one opens on its own page, where Restore and Delete live.
+- **Red on the sidebar for money owed.** A credit card or loan shows red while it carries a balance and goes
+  neutral at zero; a `Archived · N` row opens the archived page.
+
+### Changed
+
+- **Deleting an account needs an archive first.** `DELETE /api/accounts/{id}` answers 409 unless the
+  account is archived, so a live ledger cannot be erased in one click.
+- **Every account has its own page.** `/accounts/{id}` holds that account's ledger and its own
+  actions: Edit, Archive, Import and Add while it is active; Restore and Delete once it is
+  archived. The Accounts page is the book — net worth, the account strip and every entry — and
+  each chip opens that account's page. There is no separate Manage page.
+- `GET /api/accounts` is scoped by `?status=active|archived`. The server decides what a status
+  means; an unknown value is a 400 rather than a silently wrong list.
+
+### Fixed
+
+- Column cells printed left of their header label were read as the date column and dropped, losing
+  the merchant on every row of a statement laid out that way.
+- Narration printed under a row was attached to the next row; the merchant printed above a row is
+  now told apart from the tail of the row before.
+- A trailing `STATEMENT SUMMARY` block was imported as the last row's merchant.
+
 ## [0.16.0] — 2026-11-27
 
 ### Added

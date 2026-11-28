@@ -22,7 +22,7 @@ func Spec() map[string]any {
 			tag("categories", "Categories"),
 			tag("rules", "Auto-categorization rules"),
 			tag("analytics", "Dashboard & spending"),
-			tag("settings", "Profile, password, avatar, API keys"),
+			tag("settings", "Profile, password, avatar, API keys, saved statement mappings"),
 		},
 		"paths":      paths(),
 		"components": components(),
@@ -31,6 +31,18 @@ func Spec() map[string]any {
 
 func tag(name, desc string) map[string]any {
 	return map[string]any{"name": name, "description": desc}
+}
+
+// listAccountsOp is the accounts list: paginated, and scoped by ?status=.
+func listAccountsOp() map[string]any {
+	o := paginated("accounts", "List accounts", "ListAccounts")
+	o["description"] = "Scoped by ?status. Default active: the accounts in the current picture. status=archived returns retired accounts, most recently archived first. The server decides what a status means; an unknown value is a 400."
+	params := o["parameters"].([]any)
+	o["parameters"] = append(params, map[string]any{
+		"name": "status", "in": "query",
+		"schema": map[string]any{"type": "string", "enum": []any{"active", "archived"}, "default": "active"},
+	})
+	return o
 }
 
 // paginated is a list operation that accepts pageSize/pageToken.
@@ -133,11 +145,28 @@ func paths() map[string]any {
 				"responses":  map[string]any{"204": noContent("Revoked"), "404": errRef("not_found"), "401": errRef("unauthenticated")},
 			},
 		},
+		"/api/statement-mappings": map[string]any{
+			"get":  op("settings", "List saved statement mappings (newest first)", "", okResp("Mappings", "ListStatementMappings")),
+			"post": op("settings", "Save a statement mapping (201 created, 200 replaced by name)", "ReqStatementMapping", okResp("Mapping", "StatementMapping")),
+		},
+		"/api/statement-mappings/{id}": map[string]any{
+			"delete": map[string]any{
+				"tags": []any{"settings"}, "summary": "Delete a saved statement mapping",
+				"parameters": []any{idParam()},
+				"responses":  map[string]any{"204": noContent("Deleted"), "404": errRef("not_found"), "401": errRef("unauthenticated")},
+			},
+		},
 		"/api/accounts": map[string]any{
-			"get":  paginated("accounts", "List accounts", "ListAccounts"),
+			"get":  listAccountsOp(),
 			"post": op("accounts", "Create an account", "ReqAccount", okResp("Account", "Account")),
 		},
 		"/api/accounts/{id}": map[string]any{
+			"get": map[string]any{
+				"tags": []any{"accounts"}, "summary": "Get one account",
+				"description": "Reads the account whether it is active or archived, so its own page can be opened.",
+				"parameters":  []any{idParam()},
+				"responses":   map[string]any{"200": okResp("Account", "Account"), "404": errRef("not_found"), "401": errRef("unauthenticated")},
+			},
 			"put": map[string]any{
 				"tags": []any{"accounts"}, "summary": "Update an account",
 				"parameters":  []any{idParam()},
@@ -145,9 +174,25 @@ func paths() map[string]any {
 				"responses":   map[string]any{"200": okResp("Account", "Account"), "404": errRef("not_found"), "401": errRef("unauthenticated")},
 			},
 			"delete": map[string]any{
-				"tags": []any{"accounts"}, "summary": "Delete an account",
+				"tags": []any{"accounts"}, "summary": "Delete an archived account",
+				"description": "Only an archived account can be deleted; an active account answers 409 so a live ledger cannot be erased in one step.",
+				"parameters":  []any{idParam()},
+				"responses":   map[string]any{"204": noContent("Deleted"), "404": errRef("not_found"), "409": errRef("conflict"), "401": errRef("unauthenticated")},
+			},
+		},
+		"/api/accounts/{id}/archive": map[string]any{
+			"post": map[string]any{
+				"tags": []any{"accounts"}, "summary": "Archive an account",
+				"description": "The account leaves balances, net worth and the sidebar; its transactions stay and it remains readable by id.",
+				"parameters":  []any{idParam()},
+				"responses":   map[string]any{"200": okResp("Account", "Account"), "404": errRef("not_found"), "409": errRef("conflict"), "401": errRef("unauthenticated")},
+			},
+		},
+		"/api/accounts/{id}/restore": map[string]any{
+			"post": map[string]any{
+				"tags": []any{"accounts"}, "summary": "Restore an archived account",
 				"parameters": []any{idParam()},
-				"responses":  map[string]any{"204": noContent("Deleted"), "404": errRef("not_found"), "401": errRef("unauthenticated")},
+				"responses":  map[string]any{"200": okResp("Account", "Account"), "404": errRef("not_found"), "409": errRef("conflict"), "401": errRef("unauthenticated")},
 			},
 		},
 		"/api/categories": map[string]any{
@@ -235,7 +280,10 @@ func components() map[string]any {
 			"id": str(), "bankName": str(), "nickname": str(),
 			"balance": map[string]any{"type": "number"},
 			"type":    ref("AccountType"), "endingNumbers": nullable(str()),
-			"createdAt": map[string]any{"type": "string", "format": "date-time"},
+			"createdAt":   map[string]any{"type": "string", "format": "date-time"},
+			"archivedAt":  map[string]any{"type": "string", "format": "date-time", "nullable": true},
+			"totalCredit": map[string]any{"type": "number"},
+			"totalDebit":  map[string]any{"type": "number"},
 		}),
 		"ReqAccount": obj(map[string]any{
 			"id": str(), "bankName": str(), "nickname": str(),
@@ -381,6 +429,15 @@ func components() map[string]any {
 			"name": str(), "expiresInDays": map[string]any{"type": "integer"},
 			"scope": map[string]any{"type": "string", "enum": []any{"read", "read_write"}},
 		}),
+		"StatementMapping": obj(map[string]any{
+			"id": str(), "name": str(),
+			"spec":      map[string]any{"type": "object"},
+			"createdAt": str(), "updatedAt": str(),
+		}),
+		"ReqStatementMapping": obj(map[string]any{
+			"name": str(), "spec": map[string]any{"type": "object"},
+		}),
+		"ListStatementMappings": obj(map[string]any{"mappings": ref("[]StatementMapping")}),
 		"ReqTransactions": obj(map[string]any{
 			"transactions": map[string]any{"type": "array", "items": ref("TransactionInput")},
 		}),

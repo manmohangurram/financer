@@ -1,6 +1,8 @@
 // Package repo defines backend-agnostic repository interfaces.
 package repo
 
+import "github.com/mohan9182/financer/internal/model"
+
 // ---- users ----
 
 type UserRow struct {
@@ -30,7 +32,10 @@ type AccountRow struct {
 	Balance       float64
 	AccountType   string
 	EndingNumbers *string
+	TotalCredit   float64
+	TotalDebit    float64
 	CreatedAt     string
+	ArchivedAt    *string
 }
 
 type AccountCursor struct {
@@ -43,8 +48,10 @@ type AccountRepo interface {
 	GetByID(userID, id string) (*AccountRow, error)
 	Update(userID, id, bankName, nickname, accountType, endingNumbers string) (*AccountRow, error)
 	Delete(userID, id string) (bool, error)
-	List(userID string) ([]*AccountRow, error)
-	ListPage(userID string, limit int64, cursor *AccountCursor) ([]*AccountRow, string, error)
+	Archive(userID, id string) (*AccountRow, error)
+	Restore(userID, id string) (*AccountRow, error)
+	List(userID string, status model.AccountStatus) ([]*AccountRow, error)
+	ListPage(userID string, status model.AccountStatus, limit int64, cursor *AccountCursor) ([]*AccountRow, string, error)
 	SumBalance(userID string) (float64, error)
 	SumTotals(userID string) (credit, debit float64, err error)
 }

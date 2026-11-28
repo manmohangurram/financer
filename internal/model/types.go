@@ -20,6 +20,15 @@ type AccountRow struct {
 	CreatedAt     string      `json:"createdAt"`
 }
 
+type AccountStatus string
+
+const (
+	// AccountStatusActive is the default: accounts in the current picture.
+	AccountStatusActive AccountStatus = "active"
+	// AccountStatusArchived are retired accounts: out of every total, history kept.
+	AccountStatusArchived AccountStatus = "archived"
+)
+
 type AccountResponse struct {
 	ID            string      `json:"id"`
 	BankName      string      `json:"bankName"`
@@ -27,7 +36,10 @@ type AccountResponse struct {
 	Balance       float64     `json:"balance"`
 	AccountType   AccountType `json:"type"`
 	EndingNumbers *string     `json:"endingNumbers,omitempty"`
+	TotalCredit   float64     `json:"totalCredit"`
+	TotalDebit    float64     `json:"totalDebit"`
 	CreatedAt     string      `json:"createdAt"`
+	ArchivedAt    *string     `json:"archivedAt,omitempty"`
 }
 
 type ReqAccount struct {

@@ -51,7 +51,7 @@ func Build(svc Services, uid, scope string) *mcp.Server {
 		Name:        "list_accounts",
 		Description: "List the user's accounts with balances. Example: no arguments.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
-		rows, err := h.svc.Accounts.List(h.uid)
+		rows, err := h.svc.Accounts.List(h.uid, model.AccountStatusActive)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

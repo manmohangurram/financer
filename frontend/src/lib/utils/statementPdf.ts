@@ -1,13 +1,50 @@
-// Parses bank statement PDFs in the browser into transactions.
-// Columns are read from the header row when it exists (Withdrawal/Deposit,
-// Debit/Credit, Balance), so the same parser handles statements where the amount
-// column depends on x-position as well as plain 2/3-number tables.
+// Reads a statement PDF from its own header row: the printed columns are listed,
+// regex only suggests a role for each, and the reader confirms. No bank is known
+// here. `pdfLines` keeps each text item's x so columns are read by position.
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-export type StatementLayout = 'columns' | 'withdrawal-deposit' | 'amount-marker' | 'amount-delta' | 'amount-only';
+export interface StatementLine {
+  text: string;
+  items: Array<{ x: number; s: string }>;
+}
+
+export interface StatementColumn {
+  key: string;
+  label: string;
+  x: number;
+}
+
+export type ColumnRole = 'date' | 'name' | 'ref' | 'debit' | 'credit' | 'amount' | 'type' | 'balance' | 'ignore';
+
+/** `two` reads a Debit and a Credit column; `one` reads an Amount column and takes
+ *  the direction from Type, then a marker beside the amount, then the balance delta. */
+export interface ColumnMapping {
+  mode: 'one' | 'two';
+  date: string;
+  name: string;
+  ref: string;
+  balance: string;
+  debit?: string;
+  credit?: string;
+  amount?: string;
+  type?: string;
+  /** Absent until a format is settled. */
+  dateFormat?: string;
+}
+
+export interface MappingSpec {
+  mode: 'one' | 'two';
+  dateFormat: string | null;
+  columns: Array<{ role: Exclude<ColumnRole, 'ignore'>; label: string }>;
+}
+
+export interface StatementDocument {
+  lines: StatementLine[];
+  pages: number;
+}
 
 export interface ParsedTxn {
   name: string;
@@ -20,6 +57,13 @@ export interface ParsedTxn {
 
 export interface StatementParse {
   rows: ParsedTxn[];
+  columns: StatementColumn[];
+  mapping: ColumnMapping | null;
+  headerless: boolean;
+  /** Formats that parse every date cell; more than one means a choice is needed. */
+  dateFormats: string[];
+  /** The first printed cell per column key, so the mapping UI can show what is in it. */
+  samples: Record<string, string>;
   opening?: number;
   closing?: number;
   credits: number;
@@ -27,66 +71,322 @@ export interface StatementParse {
   valid: boolean;
   problem?: string;
   pages: number;
-  layout: StatementLayout;
   missingRefs: number;
-  autoCorrected?: boolean;
-  /** Printed columns found in the statement header (empty when there is none). */
-  columns: StatementColumn[];
-  /** The mapping actually used to read the rows. */
-  mapping: ColumnMapping | null;
 }
 
-export interface StatementLine {
-  text: string;
-  items: Array<{ x: number; s: string }>;
+// --- dates ---------------------------------------------------------------
+
+const MONTHS: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  sept: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12
+};
+
+interface DatePattern {
+  format: string;
+  match: (value: string) => { d: number; m: number; y: number } | null;
 }
 
-/** One column printed in the statement's own header row. */
-export interface StatementColumn {
-  key: string;
-  label: string;
-  x: number;
+const month = (word: string) => MONTHS[word.trim().toLowerCase().slice(0, 4)] ?? MONTHS[word.trim().toLowerCase()] ?? 0;
+
+const DATE_PATTERNS: DatePattern[] = [
+  {
+    format: 'DD/MM/YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      return m ? { d: +m[1], m: +m[2], y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'MM/DD/YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      return m ? { d: +m[2], m: +m[1], y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'DD/MM/YY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2})$/);
+      return m ? { d: +m[1], m: +m[2], y: 2000 + +m[3] } : null;
+    }
+  },
+  {
+    format: 'MM/DD/YY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2})$/);
+      return m ? { d: +m[2], m: +m[1], y: 2000 + +m[3] } : null;
+    }
+  },
+  {
+    format: 'DD-MM-YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+      return m ? { d: +m[1], m: +m[2], y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'DD-MM-YY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})-(\d{1,2})-(\d{2})$/);
+      return m ? { d: +m[1], m: +m[2], y: 2000 + +m[3] } : null;
+    }
+  },
+  {
+    format: 'DD.MM.YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+      return m ? { d: +m[1], m: +m[2], y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'YYYY-MM-DD',
+    match: (v) => {
+      const m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      return m ? { d: +m[3], m: +m[2], y: +m[1] } : null;
+    }
+  },
+  {
+    format: 'YYYY/MM/DD',
+    match: (v) => {
+      const m = v.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+      return m ? { d: +m[3], m: +m[2], y: +m[1] } : null;
+    }
+  },
+  {
+    format: 'DD/Mon/YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\/([A-Za-z]{3,})\/(\d{4})$/);
+      return m ? { d: +m[1], m: month(m[2]), y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'DD-Mon-YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})-([A-Za-z]{3,})-(\d{4})$/);
+      return m ? { d: +m[1], m: month(m[2]), y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'DD Mon YYYY',
+    match: (v) => {
+      const m = v.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{4})$/);
+      return m ? { d: +m[1], m: month(m[2]), y: +m[3] } : null;
+    }
+  },
+  {
+    format: 'Mon DD, YYYY',
+    match: (v) => {
+      const m = v.match(/^([A-Za-z]{3,})\s+(\d{1,2}),?\s+(\d{4})$/);
+      return m ? { d: +m[2], m: month(m[1]), y: +m[3] } : null;
+    }
+  }
+];
+
+export const DATE_FORMATS = DATE_PATTERNS.map((p) => p.format);
+
+const iso = (d: number, m: number, y: number): string | null => {
+  if (!m || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const date = new Date(y, m - 1, d);
+  // Rejects 31/02 and friends: the calendar must round-trip.
+  if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+};
+
+export function parseDate(value: string, format: string): string | null {
+  const pattern = DATE_PATTERNS.find((p) => p.format === format);
+  const parts = pattern?.match(value.trim());
+  return parts ? iso(parts.d, parts.m, parts.y) : null;
 }
 
-export type ColumnRole = 'date' | 'name' | 'ref' | 'debit' | 'credit' | 'amount' | 'balance' | 'ignore';
-
-/**
- * How the reader should treat each printed column. `two` reads a Debit and a
- * Credit column; `one` reads one amount column and takes the direction from a
- * Dr/Cr marker or from the change in the running balance.
- */
-export interface ColumnMapping {
-  mode: 'one' | 'two';
-  date: string;
-  name: string;
-  ref: string;
-  debit?: string;
-  credit?: string;
-  amount?: string;
-  balance: string;
-  direction?: 'marker' | 'balance';
+export function detectDateFormats(values: string[]): string[] {
+  const cells = values.map((v) => v.trim()).filter(Boolean);
+  if (cells.length === 0) return [];
+  return DATE_PATTERNS.filter((p) => cells.every((c) => parseDate(c, p.format) !== null)).map((p) => p.format);
 }
 
-export interface StatementDocument {
-  lines: StatementLine[];
-  pages: number;
+const DATE_LIKE =
+  /^(\d{1,4}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{1,2}[\/\-][A-Za-z]{3,}[\/\-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,}\s+\d{4}|[A-Za-z]{3,}\s+\d{1,2},?\s+\d{4})$/;
+
+// --- columns -------------------------------------------------------------
+
+// Two letters or more: a header fragment like "(" or "₹" is not a column.
+const hasWord = (s: string) => /[A-Za-z]{2,}/.test(s);
+
+const MERCHANT_WORD = /details|description|narration|particular/i;
+const MONEY_WORD = /amount|total|withdraw|deposit|debit|credit|balance/i;
+
+function headerLineIndex(lines: StatementLine[]): number {
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i].text;
+    if (!MERCHANT_WORD.test(text) || !MONEY_WORD.test(text)) continue;
+    if (lines[i].items.some((it) => hasWord(it.s))) return i;
+  }
+  return -1;
 }
 
-type Direction = 'DEBIT' | 'CREDIT';
-type Column = 'debit' | 'credit' | 'balance';
+const isHeaderText = (text: string) => MERCHANT_WORD.test(text) && MONEY_WORD.test(text);
 
-const HEAD = /^(\d{2}\/\d{2}\/\d{2,4})\s+(.*?)\s+(\d{2}\/\d{2}\/\d{2,4})\s+(.*)$/;
-const PREFIX = /^(UPI-|NPS-|NEFT|FT-|POS\b|IMPS|ATM|MB-|VSI|ACH|SI-|BILL|TXN)/i;
-const NUM = /-?\d[\d,]*\.\d{2}/g;
+/** A cell can be just the date, or the date welded to the merchant in one text item. */
+function splitDate(cell: string): { date: string; rest: string } | null {
+  const text = cell.trim();
+  if (DATE_LIKE.test(text)) return { date: text, rest: '' };
+  const token = text.split(/\s+/)[0];
+  if (!token || !DATE_LIKE.test(token)) return null;
+  return { date: token, rest: text.slice(token.length).trim() };
+}
+
+const NOISE =
+  /^(page\s*(no)?\.?\s*:?\s*\d|date\s+(narration|details|description)|from\s*:|statement\s+(date|period)\b|card\s+number\b|your\s+transactions\b|for\s+the\s+period\b|account\s+(number|no)\b|branch\b)/i;
+
+export function detectColumns(lines: StatementLine[]): StatementColumn[] {
+  const index = headerLineIndex(lines);
+  if (index < 0) return [];
+  return lines[index].items
+    .filter((i) => hasWord(i.s))
+    .sort((a, b) => a.x - b.x)
+    .map((i, n) => ({ key: String.fromCharCode(65 + n), label: i.s.trim(), x: i.x }));
+}
+
+// A hint only: every role is editable.
+export function suggestMapping(columns: StatementColumn[]): ColumnMapping | null {
+  if (columns.length === 0) return null;
+  const pick = (re: RegExp) => columns.find((c) => re.test(c.label));
+  const date = pick(/^date\b|txn\s*date|value\s*date|post\s*date/i) ?? columns[0];
+  const name = pick(MERCHANT_WORD);
+  const ref = pick(/chq|cheque|ref/i);
+  const debit = pick(/withdraw|debit/i);
+  const credit = pick(/deposit|credit/i);
+  const amount = pick(/amount|total/i);
+  const type = pick(/^(type|dr\s*\/?\s*cr|debit\s*\/\s*credit|cr\s*\/\s*dr)$/i);
+  const balance = pick(/balance/i);
+  const base = {
+    date: date?.key ?? '',
+    name: name?.key ?? '',
+    ref: ref?.key ?? '',
+    balance: balance?.key ?? ''
+  };
+  if (debit && credit) {
+    return { ...base, mode: 'two', debit: debit.key, credit: credit.key };
+  }
+  const amountCol = amount ?? debit ?? credit;
+  if (!amountCol) return null;
+  return { ...base, mode: 'one', amount: amountCol.key, ...(type ? { type: type.key } : {}) };
+}
+
+// --- saved mappings ------------------------------------------------------
+
+const normLabel = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const MAPPED_ROLES: Array<Exclude<ColumnRole, 'ignore'>> = [
+  'date',
+  'name',
+  'ref',
+  'debit',
+  'credit',
+  'amount',
+  'type',
+  'balance'
+];
+
+export function mappingToSpec(mapping: ColumnMapping, columns: StatementColumn[]): MappingSpec {
+  const byKey = new Map(columns.map((c) => [c.key, c]));
+  const out: MappingSpec['columns'] = [];
+  for (const role of MAPPED_ROLES) {
+    const key = mapping[role];
+    const column = key ? byKey.get(key) : undefined;
+    if (column) out.push({ role, label: column.label });
+  }
+  return { mode: mapping.mode, dateFormat: mapping.dateFormat ?? null, columns: out };
+}
+
+export function specToMapping(
+  spec: MappingSpec,
+  columns: StatementColumn[]
+): { mapping: ColumnMapping; missing: string[] } {
+  const remaining = [...columns];
+  const keys: Partial<Record<Exclude<ColumnRole, 'ignore'>, string>> = {};
+  const missing: string[] = [];
+  for (const entry of spec.columns) {
+    const wanted = normLabel(entry.label);
+    const at = remaining.findIndex((c) => normLabel(c.label) === wanted);
+    if (at < 0) {
+      missing.push(entry.label);
+      continue;
+    }
+    keys[entry.role] = remaining[at].key;
+    remaining.splice(at, 1);
+  }
+  const mapping: ColumnMapping = {
+    mode: spec.mode,
+    date: keys.date ?? '',
+    name: keys.name ?? '',
+    ref: keys.ref ?? '',
+    balance: keys.balance ?? '',
+    ...(keys.debit ? { debit: keys.debit } : {}),
+    ...(keys.credit ? { credit: keys.credit } : {}),
+    ...(keys.amount ? { amount: keys.amount } : {}),
+    ...(keys.type ? { type: keys.type } : {}),
+    ...(spec.dateFormat ? { dateFormat: spec.dateFormat } : {})
+  };
+  return { mapping, missing };
+}
+
+// --- reading rows --------------------------------------------------------
+
+const NUM_ITEM = /^(-?\d[\d,]*\.\d{2})\s*(dr|cr)?$/i;
 const MARKER = /\b(dr|cr)\b/i;
 const num = (v: string) => Number(v.replace(/,/g, ''));
 const round = (v: number) => Math.round(v * 100) / 100;
 
-function toISO(d: string): string {
-  const [dd, mm, yy] = d.split('/');
-  const year = yy.length === 4 ? yy : `20${yy}`;
-  return `${year}-${mm}-${dd}`;
+/** The role an item at `x` belongs to: the rightmost mapped column that starts at or before it. */
+function roleAt(x: number, starts: Array<[number, ColumnRole]>): ColumnRole | null {
+  let hit: ColumnRole | null = null;
+  for (const [start, role] of starts) {
+    if (x >= start - 8) hit = role;
+  }
+  return hit;
 }
+
+function markerOf(text: string): 'DEBIT' | 'CREDIT' | null {
+  const m = text.match(MARKER);
+  if (!m) return null;
+  return m[1].toLowerCase() === 'cr' ? 'CREDIT' : 'DEBIT';
+}
+
+/**
+ * A line under a row is that row's narration tail when it carries no prose: a
+ * UPI handle, a reference, a code. Footer sentences must never attach to a row.
+ */
+function isContinuation(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (/^-/.test(t)) return true;
+  if (/^[A-Z0-9]{4,}-/.test(t)) return true;
+  return !/[a-z]/.test(t) || !/\s/.test(t);
+}
+
+/**
+ * Many statements close with a "STATEMENT SUMMARY" block printed on the same
+ * line as the last row. Everything from that marker on is furniture, not that
+ * row's narration.
+ */
+const SUMMARY_TAIL = /\s*\bstatement\s+summary\b[\s\S]*$/i;
 
 function cleanName(narration: string): string {
   const n = narration.replace(/\s+/g, ' ').trim();
@@ -111,364 +411,312 @@ function cleanName(narration: string): string {
   return (name || base.slice(0, 60)).slice(0, 80);
 }
 
-interface ColumnHeader {
-  refX: number | null;
-  debitX: number | null;
-  creditX: number | null;
-  balanceX: number | null;
-}
-
-function findHeaderLine(lines: StatementLine[]): StatementLine | null {
-  for (const line of lines) {
-    const lower = line.text.toLowerCase();
-    if (!/withdraw|deposit|debit|credit|balance/.test(lower)) continue;
-    if (!/narration|description|particular|date/i.test(lower)) continue;
-    if (line.items.some((i) => /withdraw|deposit|debit|credit|balance/.test(i.s.toLowerCase()))) return line;
-  }
-  return null;
-}
-
-function readHeader(lines: StatementLine[]): ColumnHeader | null {
-  const line = findHeaderLine(lines);
-  if (!line) return null;
-  const h: ColumnHeader = { refX: null, debitX: null, creditX: null, balanceX: null };
-  for (const item of line.items) {
-    const t = item.s.toLowerCase();
-    if (/chq|ref/.test(t) && h.refX === null) h.refX = item.x;
-    if (/withdraw|debit/.test(t) && h.debitX === null) h.debitX = item.x;
-    if (/deposit|credit/.test(t) && h.creditX === null) h.creditX = item.x;
-    if (/balance/.test(t) && h.balanceX === null) h.balanceX = item.x;
-  }
-  if (h.debitX !== null || h.creditX !== null || h.balanceX !== null) return h;
-  return null;
-}
-
-/**
- * The columns printed in the statement's own header, left to right. These are
- * what the Map step lets the reader reassign; the keys A… are stable for the
- * lifetime of one statement.
- */
-export function detectColumns(lines: StatementLine[]): StatementColumn[] {
-  const line = findHeaderLine(lines);
-  if (!line) return [];
-  return line.items
-    .filter((i) => i.s.trim())
-    .sort((a, b) => a.x - b.x)
-    .map((i, index) => ({
-      key: String.fromCharCode(65 + index),
-      label: i.s.trim(),
-      x: i.x
-    }));
-}
-
-/** The mapping the printed headers imply. */
-export function defaultMapping(columns: StatementColumn[]): ColumnMapping | null {
-  if (columns.length === 0) return null;
-  const pick = (re: RegExp) => columns.find((c) => re.test(c.label));
-  const date = pick(/^date\b/i) ?? columns[0];
-  const name = pick(/narration|description|particular/i);
-  const ref = pick(/chq|ref/i);
-  const debit = pick(/withdraw|debit/i);
-  const credit = pick(/deposit|credit/i);
-  const amount = pick(/^amount/i);
-  const balance = pick(/balance/i);
-  if (!date || !balance) return null;
-  const base = {
-    date: date.key,
-    name: name?.key ?? '',
-    ref: ref?.key ?? '',
-    balance: balance.key
-  };
-  if (debit && credit) {
-    return { ...base, mode: 'two', debit: debit.key, credit: credit.key };
-  }
-  const amountCol = amount ?? debit ?? credit;
-  if (!amountCol) return null;
-  return { ...base, mode: 'one', amount: amountCol.key, direction: 'balance' };
-}
-
-interface Positions {
-  refX: number | null;
-  debitX: number | null;
-  creditX: number | null;
-  balanceX: number | null;
-  amountX: number | null;
-  mode: 'one' | 'two';
-  direction: 'marker' | 'balance';
-}
-
-function positionsFor(mapping: ColumnMapping, columns: StatementColumn[]): Positions {
-  const x = (key?: string) => columns.find((c) => c.key === key)?.x ?? null;
+function emptyParse(pages: number, problem: string, headerless = false): StatementParse {
   return {
-    refX: x(mapping.ref),
-    debitX: mapping.mode === 'two' ? x(mapping.debit) : null,
-    creditX: mapping.mode === 'two' ? x(mapping.credit) : null,
-    balanceX: x(mapping.balance),
-    amountX: mapping.mode === 'one' ? x(mapping.amount) : null,
-    mode: mapping.mode,
-    direction: mapping.direction ?? 'balance'
+    rows: [],
+    columns: [],
+    mapping: null,
+    headerless,
+    dateFormats: [],
+    credits: 0,
+    debits: 0,
+    valid: false,
+    problem,
+    pages,
+    missingRefs: 0,
+    samples: {}
   };
 }
 
-/** The role of a right-aligned amount: the rightmost column that starts at or before it. */
-function amountRole(x: number, p: Positions): 'debit' | 'credit' | 'balance' | 'amount' | null {
-  const starts: Array<[number, 'debit' | 'credit' | 'balance' | 'amount']> = [];
-  if (p.debitX !== null) starts.push([p.debitX, 'debit']);
-  if (p.creditX !== null) starts.push([p.creditX, 'credit']);
-  if (p.amountX !== null) starts.push([p.amountX, 'amount']);
-  if (p.balanceX !== null) starts.push([p.balanceX, 'balance']);
-  starts.sort((a, b) => a[0] - b[0]);
-  let hit: 'debit' | 'credit' | 'balance' | 'amount' | null = null;
-  for (const [start, role] of starts) {
-    if (x >= start - 8) hit = role;
+export function parseStatement(lines: StatementLine[], mapping?: ColumnMapping): StatementParse {
+  const headerAt = headerLineIndex(lines);
+  if (headerAt < 0) {
+    return emptyParse(
+      1,
+      'This PDF prints no column headers, so its columns cannot be mapped. Import it through the MCP server instead.',
+      true
+    );
   }
-  return hit;
-}
 
-/** Nearest named column within a tolerance; amounts are right-aligned-ish. */
-function columnOf(x: number, header: ColumnHeader): Column | null {
-  // Columns start at their header label; amounts are right-aligned inside them,
-  // so the header positions are boundaries rather than centres.
-  const slack = 8;
-  if (header.balanceX !== null && x >= header.balanceX - slack) return 'balance';
-  if (header.creditX !== null && x >= header.creditX - slack) return 'credit';
-  if (header.debitX !== null && x >= header.debitX - slack) return 'debit';
-  return null;
-}
+  const columns = detectColumns(lines);
+  const active = mapping ?? suggestMapping(columns);
+  const byKey = new Map(columns.map((c) => [c.key, c]));
+  const at = (key?: string) => (key ? byKey.get(key) : undefined);
 
-function toLines(text: string): StatementLine[] {
-  return text.split(/\r?\n/).map((line) => ({ text: line, items: [{ x: 0, s: line }] }));
-}
+  if (!active || !active.date || !at(active.date)) {
+    return { ...emptyParse(1, 'Choose which column holds the date.'), columns, mapping: active ?? null };
+  }
 
-/** Parses statement lines (text or positioned items). */
-function parseOnce(lines: StatementLine[] | string, forced?: StatementLayout, mapping?: ColumnMapping): StatementParse {
-  const rowsIn = typeof lines === 'string' ? toLines(lines) : lines;
-  const columns = detectColumns(rowsIn);
-  const activeMapping = mapping ?? (!forced ? defaultMapping(columns) : null);
-  const positions = activeMapping ? positionsFor(activeMapping, columns) : null;
-  const header = readHeader(rowsIn);
-  const hasPositions = rowsIn.some((l) => l.items.some((i) => i.x > 0));
-  const useColumns = !!positions && hasPositions;
-  const useLegacyColumns = !useColumns && !forced && !!header && hasPositions;
+  const dateCol = at(active.date)!;
+  const specs: Array<[ColumnRole, number | undefined]> = [
+    ['date', dateCol.x],
+    ['name', at(active.name)?.x],
+    ['ref', at(active.ref)?.x],
+    ['balance', at(active.balance)?.x],
+    ['debit', active.mode === 'two' ? at(active.debit)?.x : undefined],
+    ['credit', active.mode === 'two' ? at(active.credit)?.x : undefined],
+    ['amount', active.mode === 'one' ? at(active.amount)?.x : undefined],
+    ['type', active.mode === 'one' ? at(active.type)?.x : undefined]
+  ];
+  const starts: Array<[number, ColumnRole]> = specs
+    .flatMap(([role, x]) => (x === undefined ? [] : [[x, role] as [number, ColumnRole]]))
+    .sort((a, b) => a[0] - b[0]);
+  const columnAt = (x: number) => {
+    let hit: StatementColumn | null = null;
+    for (const c of columns) if (x >= c.x - 8) hit = c;
+    return hit;
+  };
+  const samples: Record<string, string> = {};
+
+  // Pass 1 — row starts: the item nearest the date column that reads like a date.
+  const dateCells: string[] = [];
+  const rowStarts: number[] = [];
+  for (let i = headerAt + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.text.trim() || line.text.startsWith('--- PAGE')) continue;
+    if (NOISE.test(line.text.trim()) || isHeaderText(line.text)) continue;
+    const near = nearest(line.items, dateCol.x);
+    const cell = near ? splitDate(near.s) : null;
+    if (cell) {
+      dateCells.push(cell.date);
+      rowStarts.push(i);
+    }
+  }
+
+  const survivors = detectDateFormats(dateCells);
+  const dateFormat =
+    active.dateFormat && survivors.includes(active.dateFormat)
+      ? active.dateFormat
+      : survivors.length === 1
+        ? survivors[0]
+        : undefined;
+
+  if (survivors.length === 0) {
+    const firstBad =
+      dateCells.find((c) => DATE_PATTERNS.every((p) => parseDate(c, p.format) === null)) ?? dateCells[0] ?? '';
+    return {
+      ...emptyParse(1, `No date format matches this column (first unread value: “${firstBad}”).`),
+      columns,
+      mapping: active,
+      dateFormats: []
+    };
+  }
+  if (!dateFormat) {
+    return {
+      ...emptyParse(1, `This column could be read as ${survivors.slice(0, 3).join(' or ')} — choose one.`),
+      columns,
+      mapping: active,
+      dateFormats: survivors
+    };
+  }
+
+  // Pass 2 — one forward walk, so the lines between rows are read as narration.
   const parsed: Array<{
     date: string;
     narration: string;
     debit: number;
     credit: number;
     balance?: number;
-    marker: string | null;
     amountHint?: number;
+    marked?: 'DEBIT' | 'CREDIT';
     refNo: string;
   }> = [];
-  let sawMarker = false;
-  let sawThree = false;
-  let sawDelta = false;
-
+  const rowSet = new Set(rowStarts);
+  const consumed = new Set<number>();
   let pending: string[] = [];
+  let summarySeen = false;
 
-  for (let i = 0; i < rowsIn.length; i++) {
-    const line = rowsIn[i];
-    const text = line.text.trim();
-    if (!text || text.startsWith('--- PAGE')) continue;
-    if (/^Page\s*(No)?\.?\s*:?\s*\d+/i.test(text) || /^Date Narration/i.test(text) || /^From\s*:/i.test(text)) {
+  // Lines sitting between two rows belong either to the row above (an address, a
+  // UPI handle) or to the row below (a merchant printed above its date). Only a
+  // line that carries no prose can be a tail; the last line above a row is that
+  // row's merchant.
+  const appendTail = (candidates: string[]) => {
+    const tail = candidates.filter(isContinuation).join(' ').replace(/\s+/g, ' ').trim();
+    if (!tail || !parsed.length) return;
+    const prevRow = parsed[parsed.length - 1];
+    prevRow.narration = `${prevRow.narration} ${tail}`.replace(/\s+/g, ' ').trim();
+  };
+
+  for (let i = headerAt + 1; i < lines.length; i++) {
+    if (consumed.has(i)) continue;
+    const line = lines[i];
+    const raw = line.text.trim();
+    const hadSummary = /\bstatement\s+summary\b/i.test(raw);
+    const text = raw.replace(SUMMARY_TAIL, '');
+    if (hadSummary) summarySeen = true;
+    if (!text || text.startsWith('--- PAGE') || NOISE.test(text) || isHeaderText(text)) {
       pending = [];
       continue;
     }
-
-    const m = text.match(HEAD);
-    if (!m) {
-      pending.push(...line.items.map((it) => it.s.trim()).filter(Boolean));
+    if (!rowSet.has(i)) {
+      // Everything after a statement summary is totals and disclaimers.
+      if (!summarySeen) pending.push(text);
       continue;
     }
 
-    const [, date, inline, , tail] = m;
-    const pre = pending.join(' ').replace(/\s+/g, ' ').trim();
+    const dateItem = nearest(line.items, dateCol.x);
+    const cell = dateItem ? splitDate(dateItem.s) : null;
+    const date = cell ? parseDate(cell.date, dateFormat) : null;
+    if (!dateItem || !cell || !date) {
+      pending = [];
+      continue;
+    }
+    const rest = line.items.filter((it) => it !== dateItem);
+    if (cell.rest) rest.push({ x: dateItem.x, s: cell.rest });
+    if (!samples[dateCol.key]) samples[dateCol.key] = cell.rest || cell.date;
+    for (const it of rest) {
+      const column = columnAt(it.x);
+      if (column && !samples[column.key] && it.s.trim()) samples[column.key] = it.s.trim();
+    }
+
+    const inline = rest
+      .filter((it) => {
+        const text = it.s.trim();
+        if (!text || NUM_ITEM.test(text)) return false;
+        const role = roleAt(it.x, starts);
+        // Everything that is not a money, reference or type cell is narration —
+        // including text sitting in the date column's zone, because a bank may
+        // print its cells left of where the header label sits.
+        if (role === 'ref' || role === 'type' || role === 'balance') return false;
+        if (role === 'debit' || role === 'credit' || role === 'amount') return false;
+        return true;
+      })
+      .map((it) => it.s.trim());
+    const pendingLines = pending;
     pending = [];
 
-    // Prefer the reference column's own x-position (right under Chq./Ref.No.);
-    // fall back to the longest digit-bearing token in the narration.
-    let refNo = '';
-    const refX = useColumns ? (positions?.refX ?? null) : useLegacyColumns ? (header?.refX ?? null) : null;
-    if (refX !== null) {
-      const hit = line.items.find((it) => Math.abs(it.x - refX) <= 40 && /^[A-Za-z0-9]{6,}$/.test(it.s.trim()));
-      if (hit) refNo = hit.s.trim();
-    }
-    if (!refNo) {
-      const tokens = (inline.match(/\b[A-Za-z0-9]{6,}\b/g) || []).filter((t) => /\d/.test(t));
-      tokens.sort((a, b) => b.length - a.length);
-      refNo = tokens[0] ?? '';
+    let pre = '';
+    if (inline.length) {
+      // The row names itself, so everything above it trails the row before.
+      appendTail(pendingLines);
+    } else if (pendingLines.length) {
+      pre = pendingLines[pendingLines.length - 1];
+      appendTail(pendingLines.slice(0, -1));
     }
 
+    // A narration that spills onto the line under the row, e.g. `-G MANMOHAN-…`.
     const post: string[] = [];
-    while (i + 1 < rowsIn.length) {
-      const nextText = rowsIn[i + 1].text.trim();
-      if (!nextText || nextText.startsWith('--- PAGE') || /^Page\s*(No)?\.?/i.test(nextText)) break;
-      if (HEAD.test(nextText) || PREFIX.test(nextText)) break;
-      if (nextText.startsWith('-') || /^[A-Z0-9]{4,}-/.test(nextText) || /^(ONE|TWO|THREE)$/i.test(nextText)) {
-        post.push(nextText);
-        i++;
-        continue;
-      }
-      break;
+    for (let cursor = i + 1; cursor < lines.length && !rowSet.has(cursor); cursor++) {
+      const next = lines[cursor].text.trim();
+      if (!next || next.startsWith('--- PAGE') || NOISE.test(next) || isHeaderText(next)) break;
+      if (!next.startsWith('-') && !/^[A-Z0-9]{4,}-/.test(next)) break;
+      post.push(next);
+      consumed.add(cursor);
     }
-
-    const numbers = line.items
-      .filter((it) => /^-?[\d,]+\.\d{2}$/.test(it.s.trim()))
-      .map((it) => ({ x: it.x, v: num(it.s.trim()) }));
 
     let debit = 0;
     let credit = 0;
     let balance: number | undefined;
     let amountHint: number | undefined;
-    let mapped = false;
+    let marked: 'DEBIT' | 'CREDIT' | null = null;
+    let refNo = '';
 
-    if (useColumns && positions && numbers.length > 0) {
-      let amountValue: number | undefined;
-      for (const n of numbers) {
-        const role = amountRole(n.x, positions);
-        if (!role) continue;
-        mapped = true;
-        if (positions.mode === 'two') {
-          if (role === 'debit') debit += Math.abs(n.v);
-          else if (role === 'credit') credit += Math.abs(n.v);
-          else if (role === 'balance') balance = n.v;
-        } else if (role === 'amount') {
-          amountValue = n.v;
-        } else if (role === 'balance') {
-          balance = n.v;
-        }
+    for (const it of rest) {
+      const role = roleAt(it.x, starts);
+      if (role === 'ref') {
+        const token = it.s.trim();
+        if (/^[A-Za-z0-9]{6,}$/.test(token)) refNo = token;
+        continue;
       }
-      if (positions.mode === 'one' && amountValue !== undefined) {
-        const marker = text.match(MARKER)?.[1] ?? null;
-        if (positions.direction === 'marker' && marker) {
-          sawMarker = true;
-          if (marker.toLowerCase() === 'cr') credit = Math.abs(amountValue);
-          else debit = Math.abs(amountValue);
-        } else {
-          // Direction is resolved from the running balance below.
-          debit = -1;
-          amountHint = Math.abs(amountValue);
-        }
+      if (role === 'type') {
+        marked = markerOf(it.s) ?? marked;
+        continue;
       }
-    } else if (
-      useLegacyColumns &&
-      header &&
-      numbers.length > 0 &&
-      numbers.some((n) => columnOf(n.x, header) !== null)
-    ) {
-      mapped = true;
-      for (const n of numbers) {
-        switch (columnOf(n.x, header)) {
-          case 'debit':
-            debit += Math.abs(n.v);
-            break;
-          case 'credit':
-            credit += Math.abs(n.v);
-            break;
-          case 'balance':
-            balance = n.v;
-            break;
-        }
+      const m = it.s.trim().match(NUM_ITEM);
+      if (!m) continue;
+      const value = num(m[1]);
+      const cellMarker = m[2] ? (m[2].toLowerCase() === 'cr' ? 'CREDIT' : 'DEBIT') : markerOf(it.s);
+      if (role === 'balance') balance = value;
+      else if (role === 'debit') debit += Math.abs(value);
+      else if (role === 'credit') credit += Math.abs(value);
+      else if (role === 'amount') {
+        amountHint = Math.abs(value);
+        marked = cellMarker ?? marked;
       }
     }
 
-    if (!mapped) {
-      const values = (tail.match(NUM) || []).map(num);
-      const marker = tail.match(MARKER)?.[1] ?? null;
-      if (values.length >= 3) {
-        debit = values[0];
-        credit = values[1];
-        balance = values[2];
-        sawThree = true;
-      } else if (values.length === 2) {
-        const signed = values[0];
-        balance = values[1];
-        if (marker) {
-          sawMarker = true;
-          if (marker.toLowerCase() === 'cr') credit = Math.abs(signed);
-          else debit = Math.abs(signed);
-        } else if (signed < 0) {
-          debit = Math.abs(signed);
-        } else {
-          // Direction will be resolved from the balance delta below.
-          debit = -1;
-          amountHint = Math.abs(signed);
-        }
-      } else if (values.length === 1 && marker) {
-        sawMarker = true;
-        if (marker.toLowerCase() === 'cr') credit = Math.abs(values[0]);
-        else debit = Math.abs(values[0]);
-      }
+    // A row that carries its own narration keeps it; the lines above it are then the
+    // tail of the previous row (an address, a URL), not this one's merchant.
+    const parts = inline.length ? [...inline, ...post] : [pre, ...post];
+    const narration = parts.join(' ').replace(/\s+/g, ' ').trim();
+    // No Reference column, or an empty cell: the longest digit-bearing token in the
+    // narration is the reference this statement prints.
+    if (!refNo) {
+      const tokens = (narration.match(/\b[A-Za-z0-9]{6,}\b/g) || []).filter((t) => /\d/.test(t));
+      tokens.sort((a, b) => b.length - a.length);
+      refNo = tokens[0] ?? '';
     }
 
     parsed.push({
-      date: toISO(date),
-      narration: [pre, inline, ...post].join(' ').replace(/\s+/g, ' ').trim(),
+      date,
+      narration,
       debit,
       credit,
       balance,
-      marker: tail.match(MARKER)?.[1] ?? null,
       amountHint,
+      ...(marked ? { marked } : {}),
       refNo
     });
   }
 
+  // Lines under the last row of a statement are its tail, not the next row's head.
+  if (pending.length) appendTail(pending);
+
+  // Pass 3 — direction and the running-balance check.
   const rows: ParsedTxn[] = [];
   let prev: number | null = null;
-  let layout: StatementLayout = 'amount-only';
-  if (useColumns) {
-    layout =
-      positions?.mode === 'one' ? (positions.direction === 'marker' ? 'amount-marker' : 'amount-delta') : 'columns';
-  }
+  let undirected = 0;
 
   for (const p of parsed) {
-    let type: Direction | null = null;
+    let type: 'DEBIT' | 'CREDIT' | null = null;
     let amount = 0;
 
-    if (p.debit >= 0 && p.credit > 0) {
-      type = 'CREDIT';
-      amount = p.credit;
-    } else if (p.debit > 0) {
+    if (p.debit > 0 && p.credit === 0) {
       type = 'DEBIT';
       amount = p.debit;
-    } else if (p.debit === -1) {
-      // Two values without a marker: use the running balance to decide.
-      const hint = p.amountHint ?? 0;
-      if (p.balance !== undefined && prev !== null) {
+    } else if (p.credit > 0 && p.debit === 0) {
+      type = 'CREDIT';
+      amount = p.credit;
+    } else if (p.debit > 0 || p.credit > 0) {
+      type = p.credit >= p.debit ? 'CREDIT' : 'DEBIT';
+      amount = Math.max(p.debit, p.credit);
+    } else if (p.amountHint !== undefined) {
+      amount = p.amountHint;
+      if (p.marked) {
+        type = p.marked;
+      } else if (p.balance !== undefined && prev !== null) {
         type = p.balance >= prev ? 'CREDIT' : 'DEBIT';
         amount = Math.abs(p.balance - prev);
-      } else if (p.balance !== undefined && hint > 0) {
-        type = p.balance - hint >= 0 ? 'CREDIT' : 'DEBIT';
-        amount = hint;
+      } else if (p.balance !== undefined) {
+        type = p.balance >= amount ? 'CREDIT' : 'DEBIT';
       }
-      sawDelta = true;
     }
 
-    if (!type || !amount) continue;
+    if (!type || !amount) {
+      // A dated line carrying no money is page furniture, not a failed row; only an
+      // amount we could not type is worth failing the parse for.
+      if (p.amountHint !== undefined) undirected++;
+      continue;
+    }
     rows.push({
       name: cleanName(p.narration),
       amount: round(amount),
       type,
       occurredAt: p.date,
-      refNo: p.refNo || undefined,
+      ...(p.refNo ? { refNo: p.refNo } : {}),
       ...(p.balance === undefined ? {} : { balanceAfter: round(p.balance) })
     });
     if (p.balance !== undefined) prev = p.balance;
   }
 
-  if (!useColumns) {
-    if (sawMarker) layout = 'amount-marker';
-    else if (sawDelta) layout = 'amount-delta';
-    else if (sawThree) layout = 'withdrawal-deposit';
-  }
-  if (forced) layout = forced;
-
-  const credits = round(rows.filter((r) => r.type === 'CREDIT').reduce((s, r) => s + r.amount, 0));
-  const debits = round(rows.filter((r) => r.type === 'DEBIT').reduce((s, r) => s + r.amount, 0));
+  const credits = round(rows.filter((r) => r.type === 'CREDIT').reduce((sum, r) => sum + r.amount, 0));
+  const debits = round(rows.filter((r) => r.type === 'DEBIT').reduce((sum, r) => sum + r.amount, 0));
   const withBalance = rows.filter((r) => r.balanceAfter !== undefined);
 
   let problem: string | undefined;
-  if (rows.length === 0) {
+  if (undirected > 0) {
+    problem = `${undirected} ${undirected === 1 ? 'row has' : 'rows have'} no debit/credit direction: map the Type column or a Balance column.`;
+  } else if (rows.length === 0) {
     problem = 'No transactions found in this PDF.';
   } else if (withBalance.length > 1) {
     let running = withBalance[0].balanceAfter as number;
@@ -482,10 +730,10 @@ function parseOnce(lines: StatementLine[] | string, forced?: StatementLayout, ma
     }
   }
 
-  const firstRow = rows[0];
+  const first = rows[0];
   const opening =
-    firstRow && firstRow.balanceAfter !== undefined
-      ? round(firstRow.balanceAfter - (firstRow.type === 'CREDIT' ? firstRow.amount : -firstRow.amount))
+    first && first.balanceAfter !== undefined
+      ? round(first.balanceAfter - (first.type === 'CREDIT' ? first.amount : -first.amount))
       : undefined;
   const closing = withBalance.length ? withBalance[withBalance.length - 1].balanceAfter : undefined;
 
@@ -495,9 +743,12 @@ function parseOnce(lines: StatementLine[] | string, forced?: StatementLayout, ma
     }
   }
 
-  const missingRefs = rows.filter((r) => !r.refNo).length;
   return {
     rows,
+    columns,
+    mapping: { ...active, dateFormat },
+    headerless: false,
+    dateFormats: survivors,
     opening,
     closing,
     credits,
@@ -505,43 +756,26 @@ function parseOnce(lines: StatementLine[] | string, forced?: StatementLayout, ma
     valid: !problem,
     problem,
     pages: 1,
-    layout,
-    missingRefs,
-    columns,
-    mapping: useColumns ? activeMapping : null
+    missingRefs: rows.filter((r) => !r.refNo).length,
+    samples
   };
 }
 
-export function parseStatement(
-  lines: StatementLine[] | string,
-  forced?: StatementLayout,
-  mapping?: ColumnMapping
-): StatementParse {
-  const rowsIn = typeof lines === 'string' ? toLines(lines) : lines;
-  const header = readHeader(rowsIn);
-  const columnsUsable =
-    !!header && (header.debitX !== null || header.creditX !== null) && rowsIn.some((l) => l.items.some((i) => i.x > 0));
-
-  // An explicit mapping is authoritative: re-read with exactly those columns so
-  // a wrong choice shows up as a balance break rather than silently "fixing"
-  // itself. Automatic detection still wins over the legacy preset layouts.
-  if (mapping) {
-    const explicit = parseOnce(rowsIn, undefined, mapping);
-    return columnsUsable && forced && forced !== explicit.layout ? { ...explicit, autoCorrected: true } : explicit;
-  }
-  if (columnsUsable) {
-    const auto = parseOnce(rowsIn, undefined);
-    if (auto.valid && auto.rows.length > 0) {
-      return forced && forced !== auto.layout ? { ...auto, autoCorrected: true } : auto;
+function nearest(items: StatementLine['items'], x: number) {
+  let best: StatementLine['items'][number] | null = null;
+  let bestGap = Number.POSITIVE_INFINITY;
+  for (const item of items) {
+    if (!item.s.trim()) continue;
+    const gap = Math.abs(item.x - x);
+    if (gap < bestGap) {
+      bestGap = gap;
+      best = item;
     }
   }
-  return parseOnce(rowsIn, forced);
+  return best && bestGap <= 60 ? best : null;
 }
 
-/** Backwards-compatible text entry point. */
-export function parseStatementText(text: string, forced?: StatementLayout): StatementParse {
-  return parseStatement(text, forced);
-}
+// --- PDF extraction ------------------------------------------------------
 
 async function pdfLines(file: File): Promise<{ lines: StatementLine[]; pages: number }> {
   const data = new Uint8Array(await file.arrayBuffer());
@@ -578,18 +812,11 @@ export async function readStatementDocument(file: File): Promise<StatementDocume
   return pdfLines(file);
 }
 
-/** Parses an already-extracted document with an explicit column mapping. */
 export function parseDocument(doc: StatementDocument, mapping?: ColumnMapping): StatementParse {
-  return { ...parseStatement(doc.lines, undefined, mapping), pages: doc.pages };
+  return { ...parseStatement(doc.lines, mapping), pages: doc.pages };
 }
 
-/** Extracts a PDF and parses it. */
-export async function readStatement(
-  file: File,
-  forced?: StatementLayout,
-  mapping?: ColumnMapping
-): Promise<StatementParse> {
-  const { lines, pages } = await pdfLines(file);
-  const out = { ...parseStatement(lines, forced, mapping), pages };
-  return out;
+export async function readStatement(file: File, mapping?: ColumnMapping): Promise<StatementParse> {
+  const doc = await readStatementDocument(file);
+  return parseDocument(doc, mapping);
 }
