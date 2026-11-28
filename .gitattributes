@@ -1,1 +1,5 @@
 text=auto
+
+# Go sources stay LF on every platform: `gofmt -l` is a CI gate and it flags CRLF,
+# so a Windows checkout with autocrlf must not rewrite these.
+*.go text eol=lf
