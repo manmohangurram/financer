@@ -20,6 +20,7 @@ import (
 	"github.com/mohan9182/financer/internal/keyservice"
 	"github.com/mohan9182/financer/internal/repo/sqlite"
 	"github.com/mohan9182/financer/internal/ruleservice"
+	"github.com/mohan9182/financer/internal/statementmappingservice"
 	"github.com/mohan9182/financer/internal/transactionservice"
 	"github.com/mohan9182/financer/internal/transferservice"
 	"github.com/mohan9182/financer/internal/userservice"
@@ -30,6 +31,9 @@ type testServer struct {
 	keySvc *keyservice.Service
 	uid    string
 	url    string
+	dbs    *db.DBs
+	users  *sqlite.UserRepo
+	token  string
 	close  func()
 }
 
@@ -45,6 +49,7 @@ func newTestServer(t *testing.T) *testServer {
 	txns := sqlite.NewTransactionRepo(dbs.Write)
 	rules := sqlite.NewRuleRepo(dbs.Write)
 	keys := sqlite.NewUserKeyRepo(dbs.Write)
+	mappings := sqlite.NewStatementMappingRepo(dbs.Write)
 
 	uid, err := users.Create("mcp@test.com", "hash", "MCP")
 	if err != nil {
@@ -64,17 +69,24 @@ func newTestServer(t *testing.T) *testServer {
 	transferRuleSvc := ruleservice.NewTransferRuleService(rules, txns, accounts, transferSvc)
 	txnSvc := transactionservice.New(txns, accounts, categories).WithRule(ruleSvc).WithTransferRule(transferRuleSvc)
 	keySvc := keyservice.New(keys)
+	statementMappingSvc := statementmappingservice.New(mappings)
+	token, err := jwt.AccessToken(uid, "mcp@test.com", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	api := New(Deps{
 		Auth: authSvc, User: userSvc, Account: accountSvc, Category: categorySvc,
 		Transaction: txnSvc, Transfer: transferSvc, Rule: ruleSvc,
 		TransferRule: transferRuleSvc, Keys: keySvc,
-		JWTSecret: "secret", StaticDir: t.TempDir(), AvatarDir: t.TempDir(),
+		StatementMappings: statementMappingSvc,
+		JWTSecret:         "secret", StaticDir: t.TempDir(), AvatarDir: t.TempDir(),
 		AllowInsecure: true,
 	})
 	srv := httptest.NewServer(api.Handler())
 	return &testServer{
 		api: api, keySvc: keySvc, uid: uid, url: srv.URL,
+		dbs: dbs, users: users, token: token,
 		close: func() {
 			srv.Close()
 			dbs.Write.Close()

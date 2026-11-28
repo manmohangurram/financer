@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { formatCurrency, formatDate } from '@/lib/utils/format';
+import { formatCurrency, formatDateParts } from '@/lib/utils/format';
 import { ArrowLeftRight, Pencil } from '@lucide/vue';
 
 const props = defineProps<{
@@ -31,7 +31,7 @@ const someSelected = computed(
   () => !allSelected.value && props.transactions.some((t) => props.selectedIds?.includes(t.id))
 );
 const hasSelection = computed(() => (props.selectedIds?.length ?? 0) > 0);
-const colCount = computed(() => (props.readonly ? 4 : 6));
+const colCount = computed(() => (props.readonly ? 4 : 5));
 const fillRows = computed(() => Array(Math.max(0, (props.minRows || 0) - props.transactions.length)));
 
 function isCredit(t: any) {
@@ -79,11 +79,12 @@ function counterpart(txn: any) {
               aria-label="Select all"
             />
           </th>
-          <th class="px-2 py-2.5 text-left w-[20%] lg:w-[10%]">Date</th>
-          <th class="px-2 py-2.5 text-left w-[50%] lg:w-[40%]">Name</th>
+          <th class="py-2.5 pr-2 text-left w-[16%] lg:w-[5%]" :class="readonly ? 'pl-4' : 'pl-2'">Date</th>
+          <th class="px-2 py-2.5 text-left w-[46%] lg:w-[45%]">Name</th>
           <th class="hidden px-2 py-2.5 text-left lg:table-cell lg:w-[30%]">Categories</th>
-          <th class="text-right py-2.5 px-3" :class="readonly ? 'w-[30%] lg:w-[20%]' : 'w-[20%] lg:w-[15%]'">Amount</th>
-          <th v-if="!readonly" class="w-10 px-2 py-2.5" aria-label="Row actions"></th>
+          <th class="py-2.5 pl-3 pr-4 text-right" :class="readonly ? 'w-[28%] lg:w-[20%]' : 'w-[28%] lg:w-[20%]'">
+            Amount
+          </th>
         </tr>
       </thead>
       <tbody class="divide-y divide-rule-soft">
@@ -111,8 +112,14 @@ function counterpart(txn: any) {
               aria-label="Select row"
             />
           </td>
-          <td class="num px-2 py-2 text-[12px] whitespace-nowrap text-ink-mute">
-            {{ formatDate(txn.occurredAt || '') }}
+          <td
+            class="num w-[16%] py-1.5 pl-2 pr-2 lg:w-[5%] text-[12px] whitespace-nowrap text-ink-mute"
+            :class="readonly ? 'pl-4' : ''"
+          >
+            <span class="inline-flex w-fit flex-col items-center leading-[1.15]">
+              <span>{{ formatDateParts(txn.occurredAt || '').day }}</span>
+              <span class="text-[10px] text-ink-faint">{{ formatDateParts(txn.occurredAt || '').tail }}</span>
+            </span>
           </td>
           <td class="py-3 px-2">
             <div class="flex items-center gap-3">
@@ -138,6 +145,16 @@ function counterpart(txn: any) {
                   >
                     <ArrowLeftRight class="w-3.5 h-3.5" />
                   </button>
+                  <button
+                    v-if="!readonly"
+                    type="button"
+                    class="ns-icon shrink-0 text-ink-soft opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100"
+                    aria-label="Edit transaction"
+                    title="Edit"
+                    @click.stop="emit('edit', txn)"
+                  >
+                    <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
                 </div>
                 <div
                   v-if="revealed === txn.id && counterpart(txn)"
@@ -153,21 +170,10 @@ function counterpart(txn: any) {
             <span v-if="txnCategory(txn)" class="text-[12px] text-ink-soft">{{ txnCategory(txn).name }}</span>
           </td>
           <td
-            class="py-3 px-4 text-right text-[14px] font-semibold whitespace-nowrap"
+            class="py-3 pl-3 pr-4 text-right text-[14px] font-semibold whitespace-nowrap"
             :class="isCredit(txn) ? 'text-credit' : 'text-ink'"
           >
             {{ isCredit(txn) ? '+' : '' }}{{ formatCurrency(txn.amount) }}
-          </td>
-          <td v-if="!readonly" class="py-3 pl-1 pr-3 text-right">
-            <button
-              type="button"
-              class="ns-icon opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 text-ink-soft"
-              aria-label="Edit transaction"
-              title="Edit"
-              @click.stop="emit('edit', txn)"
-            >
-              <Pencil class="w-3.5 h-3.5" />
-            </button>
           </td>
         </tr>
       </tbody>

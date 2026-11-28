@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/mohan9182/financer/internal/db"
+	"github.com/mohan9182/financer/internal/model"
 	"github.com/mohan9182/financer/internal/repo/sqlite"
 )
 
@@ -26,14 +27,14 @@ func TestListPageCursor(t *testing.T) {
 		}
 	}
 
-	page1, next, err := svc.ListPage(uid, 2, "")
+	page1, next, err := svc.ListPage(uid, model.AccountStatusActive, 2, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page1) != 2 || next == "" {
 		t.Fatalf("page1=%d next=%q", len(page1), next)
 	}
-	page2, next2, err := svc.ListPage(uid, 2, next)
+	page2, next2, err := svc.ListPage(uid, model.AccountStatusActive, 2, next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestListPageCursor(t *testing.T) {
 	if page1[0].ID == page2[0].ID || page1[1].ID == page2[0].ID {
 		t.Fatal("pages overlap")
 	}
-	if _, _, err := svc.ListPage(uid, 2, "not-a-token"); err == nil {
+	if _, _, err := svc.ListPage(uid, model.AccountStatusActive, 2, "not-a-token"); err == nil {
 		t.Fatal("invalid token must fail")
 	}
 }

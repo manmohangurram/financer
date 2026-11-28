@@ -21,7 +21,7 @@ func (a *API) dashboard(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	accounts, err := a.accountSvc.List(uid)
+	accounts, err := a.accountSvc.List(uid, model.AccountStatusActive)
 	if err != nil {
 		writeError(c, err)
 		return

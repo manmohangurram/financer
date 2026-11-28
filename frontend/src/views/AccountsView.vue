@@ -11,7 +11,7 @@ import { accounts } from '@/lib/api/client';
 import { useAccountsStore } from '@/lib/stores/accounts';
 import { formatAmount } from '@/lib/utils/format';
 import { isCredit, accountTypeLabel } from '@/lib/utils/accountType';
-import { Settings2, Landmark, Plus, Upload } from '@lucide/vue';
+import { Landmark, Plus } from '@lucide/vue';
 
 const router = useRouter();
 const store = useAccountsStore();
@@ -117,22 +117,26 @@ async function loadAll() {
   }
 }
 
-onMounted(loadAll);
+onMounted(async () => {
+  // This page is the book. One account's ledger lives on its own page.
+  store.select(null);
+  await loadAll();
+});
+
+function openCreate() {
+  showAccountModal.value = true;
+}
+
+function openAccount(accountId: string) {
+  router.push(`/accounts/${accountId}`);
+}
 </script>
 
 <template>
   <div class="w-full flex h-full min-h-0 flex-col gap-4">
     <AppPageHeader eyebrow="Ledger" title="Accounts" subtitle="Track spending and transactions across your accounts">
       <template v-if="accountList.length > 0">
-        <AppButton variant="outline" @click="router.push('/accounts/manage')">
-          <Settings2 class="h-4 w-4" />
-          Manage
-        </AppButton>
-        <AppButton variant="outline" @click="panel?.openImport()">
-          <Upload class="h-4 w-4" />
-          Import
-        </AppButton>
-        <AppButton @click="panel?.openAdd()">
+        <AppButton @click="openCreate">
           <Plus class="h-4 w-4" />
           Add
         </AppButton>
@@ -143,7 +147,7 @@ onMounted(loadAll);
       {{ loadError }}
     </div>
 
-    <div v-if="accountList.length === 0" class="flex items-center justify-center min-h-[calc(100vh-180px)]">
+    <div v-if="accountList.length === 0" class="flex min-h-[calc(100vh-180px)] items-center justify-center">
       <div class="rounded-card border border-rule bg-page px-10 py-12 text-center max-w-md w-full">
         <div class="w-14 h-14 mx-auto rounded-card bg-accent/10 text-accent flex items-center justify-center">
           <Landmark class="w-7 h-7" stroke-width="1.5" />
@@ -169,7 +173,7 @@ onMounted(loadAll);
         :note="bar.note"
       />
 
-      <AccountFilterBar :accounts="accountList" />
+      <AccountFilterBar :accounts="accountList" @open="openAccount" />
 
       <TransactionsPanel ref="panel" @updated="loadAll" />
     </template>

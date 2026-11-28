@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { useRouter } from 'vue-router';
 import TransactionsTab from '@/components/workspace/TransactionsTab.vue';
 import AddTransactionModal from '@/components/workspace/AddTransactionModal.vue';
 import EditItemModal from '@/components/workspace/EditItemModal.vue';
@@ -7,7 +8,6 @@ import TransferModal from '@/components/workspace/TransferModal.vue';
 import TransactionFilterInput from '@/components/workspace/TransactionFilterInput.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import AppPager from '@/components/ui/AppPager.vue';
-import StatementImportModal from '@/components/workspace/StatementImportModal.vue';
 import { accounts, transactions, categories, transfers } from '@/lib/api/client';
 import { emptyFilters, type TransactionFilters } from '@/lib/utils/transactionFilters';
 import { useAccountsStore } from '@/lib/stores/accounts';
@@ -16,6 +16,8 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppEmpty from '@/components/ui/AppEmpty.vue';
 
 const store = useAccountsStore();
+
+const props = withDefaults(defineProps<{ readonly?: boolean }>(), { readonly: false });
 
 const emit = defineEmits<{ (e: 'updated'): void }>();
 
@@ -35,7 +37,7 @@ const reachable = ref(0);
 const listEl = ref<HTMLElement | null>(null);
 const totalCount = ref(0);
 
-const showImport = ref(false);
+const router = useRouter();
 const showAddModal = ref(false);
 const showItemModal = ref(false);
 const editingItem = ref<any>(null);
@@ -161,7 +163,7 @@ function openAdd() {
   showAddModal.value = true;
 }
 function openImport() {
-  showImport.value = true;
+  router.push('/accounts/import');
 }
 // The page header owns the two entry actions; the panel owns their modals.
 defineExpose({ openAdd, openImport });
@@ -228,7 +230,11 @@ async function confirmDeleteNow() {
     <AppFolio v-if="!loading" flush class="min-h-0 flex-1" body-class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <template #default>
         <div class="flex shrink-0 items-center justify-between gap-3 border-b border-rule px-4 py-2">
-          <h2 class="shrink-0 text-[15px] font-semibold text-ink">Transactions</h2>
+          <!-- Indented so the title shares an edge with the Date text: past the select
+               column when there is one, past Date's own padding when there is not. -->
+          <h2 class="shrink-0 text-[15px] font-semibold text-ink" :class="props.readonly ? 'ml-4' : 'ml-6'">
+            Transactions
+          </h2>
           <TransactionFilterInput v-model:filters="filters" :categories="categoryList" />
         </div>
 
@@ -248,6 +254,7 @@ async function confirmDeleteNow() {
             :categories="categoryList"
             :all-txns="txnList"
             :accounts="accountList"
+            :readonly="props.readonly"
             @edit="openEditItem"
             @bulk-delete="requestBulkDelete"
             @transfer="openTransfer"
@@ -271,17 +278,6 @@ async function confirmDeleteNow() {
         <span v-for="i in 5" :key="i" class="block h-9 animate-pulse rounded-control bg-page-sunk" />
       </div>
     </div>
-
-    <StatementImportModal
-      v-if="showImport"
-      :accounts="accountList"
-      :default-account-id="store.state.selectedAccountId || accountList[0]?.id || ''"
-      @close="showImport = false"
-      @imported="
-        loadPage();
-        emit('updated');
-      "
-    />
 
     <AddTransactionModal
       v-if="showAddModal"

@@ -37,18 +37,27 @@ const nextClass = `${stepClass} border-accent/40 bg-accent-wash text-accent hove
 </script>
 
 <template>
-  <nav class="flex items-center justify-between gap-2" :aria-label="label ? `Pagination, ${label}` : 'Pagination'">
-    <button type="button" :class="prevClass" :disabled="page <= 0" @click="go(page - 1)">
+  <nav
+    class="grid grid-cols-[1fr_auto_1fr] items-center gap-2"
+    :aria-label="label ? `Pagination, ${label}` : 'Pagination'"
+  >
+    <button type="button" :class="prevClass" class="justify-self-start" :disabled="page <= 0" @click="go(page - 1)">
       <ChevronLeft class="h-[14px] w-[14px]" stroke-width="1.8" aria-hidden="true" />
       Prev
     </button>
 
-    <p class="num text-[12px] text-ink-mute" aria-live="polite">
+    <p class="num justify-self-center text-center text-[12px] text-ink-mute" aria-live="polite">
       Page <span class="font-semibold text-ink">{{ page + 1 }}</span> of
       <span class="font-semibold text-ink">{{ totalPages }}</span>
     </p>
 
-    <button type="button" :class="nextClass" :disabled="page >= lastReachable" @click="go(page + 1)">
+    <button
+      type="button"
+      :class="nextClass"
+      class="justify-self-end"
+      :disabled="page >= lastReachable"
+      @click="go(page + 1)"
+    >
       Next
       <ChevronRight class="h-[14px] w-[14px]" stroke-width="1.8" aria-hidden="true" />
     </button>

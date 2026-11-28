@@ -17,6 +17,7 @@ import (
 	"github.com/mohan9182/financer/internal/repo/sqlite"
 	"github.com/mohan9182/financer/internal/ruleservice"
 	"github.com/mohan9182/financer/internal/server"
+	"github.com/mohan9182/financer/internal/statementmappingservice"
 	"github.com/mohan9182/financer/internal/time"
 	"github.com/mohan9182/financer/internal/transactionservice"
 	"github.com/mohan9182/financer/internal/transferservice"
@@ -84,6 +85,7 @@ func main() {
 	txnRepo := sqlite.NewTransactionRepo(dbs.Write)
 	ruleRepo := sqlite.NewRuleRepo(dbs.Write)
 	keyRepo := sqlite.NewUserKeyRepo(dbs.Write)
+	mappingRepo := sqlite.NewStatementMappingRepo(dbs.Write)
 
 	authSvc := authservice.New(userRepo, jwt)
 	userSvc := userservice.New(userRepo, jwt, avatarDir)
@@ -98,12 +100,14 @@ func main() {
 		WithTransferRule(transferRuleSvc)
 
 	keySvc := keyservice.New(keyRepo)
+	statementMappingSvc := statementmappingservice.New(mappingRepo)
 
 	api := server.New(server.Deps{
 		Auth: authSvc, User: userSvc, Account: accountSvc, Category: categorySvc,
 		Transaction: txnSvc, Transfer: transferSvc, Rule: ruleSvc,
 		TransferRule: transferRuleSvc, Keys: keySvc,
-		JWTSecret: cfg.Server.JWTSecret, StaticDir: cfg.Server.StaticDir,
+		StatementMappings: statementMappingSvc,
+		JWTSecret:         cfg.Server.JWTSecret, StaticDir: cfg.Server.StaticDir,
 		AvatarDir: avatarDir, DomainURL: cfg.Server.DomainURL,
 		AllowInsecure: cfg.Server.AllowInsecureHTTP,
 	})

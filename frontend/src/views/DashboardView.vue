@@ -81,7 +81,7 @@ onMounted(load);
       <div class="card-body items-start gap-2 p-6">
         <h2 class="text-[15px] font-semibold text-ink">No accounts yet.</h2>
         <p class="text-[13px] text-ink-mute">Add an account to start booking entries.</p>
-        <router-link to="/accounts/manage" class="btn btn-primary btn-sm mt-2">Add account</router-link>
+        <router-link to="/accounts" class="btn btn-primary btn-sm mt-2">Add account</router-link>
       </div>
     </section>
 

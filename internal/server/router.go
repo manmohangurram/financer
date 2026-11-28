@@ -28,6 +28,7 @@ import (
 	"github.com/mohan9182/financer/internal/model"
 	"github.com/mohan9182/financer/internal/repo"
 	"github.com/mohan9182/financer/internal/ruleservice"
+	"github.com/mohan9182/financer/internal/statementmappingservice"
 	"github.com/mohan9182/financer/internal/transactionservice"
 	"github.com/mohan9182/financer/internal/transferservice"
 	"github.com/mohan9182/financer/internal/userservice"
@@ -37,51 +38,54 @@ const userIDKey = "user_id"
 
 // Deps is everything the HTTP layer needs at boot.
 type Deps struct {
-	Auth          *authservice.Service
-	User          *userservice.Service
-	Account       *accountservice.Service
-	Category      *categoryservice.Service
-	Transaction   *transactionservice.Service
-	Transfer      *transferservice.Service
-	Rule          *ruleservice.Service
-	TransferRule  *ruleservice.TransferRuleService
-	Keys          *keyservice.Service
-	JWTSecret     string
-	StaticDir     string
-	AvatarDir     string
-	DomainURL     string
-	AllowInsecure bool
+	Auth              *authservice.Service
+	User              *userservice.Service
+	Account           *accountservice.Service
+	Category          *categoryservice.Service
+	Transaction       *transactionservice.Service
+	Transfer          *transferservice.Service
+	Rule              *ruleservice.Service
+	TransferRule      *ruleservice.TransferRuleService
+	Keys              *keyservice.Service
+	StatementMappings *statementmappingservice.Service
+	JWTSecret         string
+	StaticDir         string
+	AvatarDir         string
+	DomainURL         string
+	AllowInsecure     bool
 }
 
 type API struct {
-	authSvc       *authservice.Service
-	userSvc       *userservice.Service
-	accountSvc    *accountservice.Service
-	categorySvc   *categoryservice.Service
-	txnSvc        *transactionservice.Service
-	transferSvc   *transferservice.Service
-	ruleSvc       *ruleservice.Service
-	transferRule  *ruleservice.TransferRuleService
-	keySvc        *keyservice.Service
-	mcpServices   mcpserver.Services
-	jwtSecret     string
-	staticDir     string
-	avatarDir     string
-	domainURL     string
-	allowInsecure bool
+	authSvc             *authservice.Service
+	userSvc             *userservice.Service
+	accountSvc          *accountservice.Service
+	categorySvc         *categoryservice.Service
+	txnSvc              *transactionservice.Service
+	transferSvc         *transferservice.Service
+	ruleSvc             *ruleservice.Service
+	transferRule        *ruleservice.TransferRuleService
+	keySvc              *keyservice.Service
+	statementMappingSvc *statementmappingservice.Service
+	mcpServices         mcpserver.Services
+	jwtSecret           string
+	staticDir           string
+	avatarDir           string
+	domainURL           string
+	allowInsecure       bool
 }
 
 func New(d Deps) *API {
 	return &API{
-		authSvc:      d.Auth,
-		userSvc:      d.User,
-		accountSvc:   d.Account,
-		categorySvc:  d.Category,
-		txnSvc:       d.Transaction,
-		transferSvc:  d.Transfer,
-		ruleSvc:      d.Rule,
-		transferRule: d.TransferRule,
-		keySvc:       d.Keys,
+		authSvc:             d.Auth,
+		userSvc:             d.User,
+		accountSvc:          d.Account,
+		categorySvc:         d.Category,
+		txnSvc:              d.Transaction,
+		transferSvc:         d.Transfer,
+		ruleSvc:             d.Rule,
+		transferRule:        d.TransferRule,
+		keySvc:              d.Keys,
+		statementMappingSvc: d.StatementMappings,
 		mcpServices: mcpserver.Services{
 			Accounts:      d.Account,
 			Transactions:  d.Transaction,
@@ -126,9 +130,16 @@ func (a *API) Handler() *gin.Engine {
 		api.POST("/me/keys", a.createKey)
 		api.DELETE("/me/keys/:id", a.deleteKey)
 
+		api.GET("/statement-mappings", a.listStatementMappings)
+		api.POST("/statement-mappings", a.saveStatementMapping)
+		api.DELETE("/statement-mappings/:id", a.deleteStatementMapping)
+
 		api.GET("/accounts", a.listAccounts)
 		api.POST("/accounts", a.createAccount)
+		api.GET("/accounts/:id", a.getAccount)
 		api.PUT("/accounts/:id", a.updateAccount)
+		api.POST("/accounts/:id/archive", a.archiveAccount)
+		api.POST("/accounts/:id/restore", a.restoreAccount)
 		api.DELETE("/accounts/:id", a.deleteAccount)
 
 		api.GET("/categories", a.listCategories)
@@ -430,12 +441,30 @@ func (a *API) avatar(c *gin.Context) {
 
 // --- accounts handlers ---
 
+// accountStatusFromQuery reads ?status=active|archived. An unknown value is a
+// 400 rather than a silent fallback, so the client always knows what it got.
+func accountStatusFromQuery(c *gin.Context) (model.AccountStatus, error) {
+	switch s := c.Query("status"); s {
+	case "", string(model.AccountStatusActive):
+		return model.AccountStatusActive, nil
+	case string(model.AccountStatusArchived):
+		return model.AccountStatusArchived, nil
+	default:
+		return "", errors.BadRequest("status must be active or archived")
+	}
+}
+
 func (a *API) listAccounts(c *gin.Context) {
 	uid := c.GetString(string(userIDKey))
+	status, err := accountStatusFromQuery(c)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
 	pageSize := int64(parseInt(c.Query("pageSize"), 0))
 	pageToken := c.Query("pageToken")
 	if pageSize > 0 || pageToken != "" {
-		items, next, err := a.accountSvc.ListPage(uid, pageSize, pageToken)
+		items, next, err := a.accountSvc.ListPage(uid, status, pageSize, pageToken)
 		if err != nil {
 			writeError(c, err)
 			return
@@ -443,7 +472,7 @@ func (a *API) listAccounts(c *gin.Context) {
 		c.JSON(http.StatusOK, model.ListAccountsResult{Accounts: accountValues(items), NextPageToken: next})
 		return
 	}
-	items, err := a.accountSvc.List(uid)
+	items, err := a.accountSvc.List(uid, status)
 	if err != nil {
 		writeError(c, err)
 		return
@@ -457,6 +486,17 @@ func accountValues(items []*model.AccountResponse) []model.AccountResponse {
 		out = append(out, *it)
 	}
 	return out
+}
+
+// getAccount reads one account by id, archived or active.
+func (a *API) getAccount(c *gin.Context) {
+	uid := c.GetString(string(userIDKey))
+	out, err := a.accountSvc.Get(uid, c.Param("id"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (a *API) createAccount(c *gin.Context) {
@@ -491,6 +531,28 @@ func (a *API) updateAccount(c *gin.Context) {
 		return
 	}
 	out, err := a.accountSvc.Update(uid, id, in.BankName, in.Nickname, string(in.AccountType), in.EndingNumbers)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// archiveAccount retires an account: out of every total, history kept.
+func (a *API) archiveAccount(c *gin.Context) {
+	uid := c.GetString(string(userIDKey))
+	out, err := a.accountSvc.Archive(uid, c.Param("id"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// restoreAccount puts an archived account back into the current picture.
+func (a *API) restoreAccount(c *gin.Context) {
+	uid := c.GetString(string(userIDKey))
+	out, err := a.accountSvc.Restore(uid, c.Param("id"))
 	if err != nil {
 		writeError(c, err)
 		return

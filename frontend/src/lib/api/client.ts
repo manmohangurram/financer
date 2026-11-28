@@ -10,6 +10,9 @@ export interface AccountServiceClient {
   createAccount: (req: unknown) => Promise<any>;
   updateAccount: (req: unknown) => Promise<any>;
   deleteAccount: (req: unknown) => Promise<any>;
+  archiveAccount: (req: unknown) => Promise<any>;
+  restoreAccount: (req: unknown) => Promise<any>;
+  getAccount: (req: unknown) => Promise<any>;
   listAccounts: (req: unknown) => Promise<any>;
 }
 
@@ -137,6 +140,21 @@ export interface UserKeyServiceClient {
   deleteKey: (req: unknown) => Promise<any>;
 }
 
+export interface StatementMappingServiceClient {
+  listStatementMappings: (req?: unknown) => Promise<{ mappings: StatementMappingDto[] }>;
+  saveStatementMapping: (req: { name: string; spec: unknown }) => Promise<StatementMappingDto>;
+  deleteStatementMapping: (req: { id: string }) => Promise<void>;
+}
+
+export interface StatementMappingDto {
+  id: string;
+  name: string;
+  /** Opaque to the API: the import UI owns its shape. */
+  spec: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
 let _accounts: AccountServiceClient | null = null;
 let _categories: CategoryServiceClient | null = null;
 let _transactions: TransactionServiceClient | null = null;
@@ -144,6 +162,7 @@ let _rules: RuleServiceClient | null = null;
 let _transfers: TransferServiceClient | null = null;
 let _analytics: AnalyticsServiceClient | null = null;
 let _profile: ProfileServiceClient | null = null;
+let _statementMappings: StatementMappingServiceClient | null = null;
 let _userKeys: UserKeyServiceClient | null = null;
 
 function api(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string) {
@@ -197,6 +216,9 @@ export function accounts(): AccountServiceClient {
       createAccount: api('POST', '/api/accounts'),
       updateAccount: api('PUT', '/api/accounts/{id}'),
       deleteAccount: api('DELETE', '/api/accounts/{id}'),
+      archiveAccount: api('POST', '/api/accounts/{id}/archive'),
+      restoreAccount: api('POST', '/api/accounts/{id}/restore'),
+      getAccount: api('GET', '/api/accounts/{id}'),
       listAccounts: api('GET', '/api/accounts')
     };
   }
@@ -285,6 +307,17 @@ export function apiKeys(): UserKeyServiceClient {
     };
   }
   return _userKeys;
+}
+
+export function statementMappings(): StatementMappingServiceClient {
+  if (!_statementMappings) {
+    _statementMappings = {
+      listStatementMappings: api('GET', '/api/statement-mappings'),
+      saveStatementMapping: api('POST', '/api/statement-mappings'),
+      deleteStatementMapping: api('DELETE', '/api/statement-mappings/{id}')
+    } as StatementMappingServiceClient;
+  }
+  return _statementMappings;
 }
 
 function getAuthHeaders(): Record<string, string> {

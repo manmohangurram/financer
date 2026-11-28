@@ -18,6 +18,8 @@ const ONLY = process.argv[3] ?? '';
 const CLICK = process.env.SHOOT_CLICK ?? '';
 // Optional key presses after the clicks, comma separated: `SHOOT_KEY="ArrowRight,ArrowDown"`.
 const KEYS = process.env.SHOOT_KEY ?? '';
+// Optional file for the page's <input type=file>: `SHOOT_FILE="C:/path/statement.pdf"`.
+const FILE = process.env.SHOOT_FILE ?? '';
 // Optional scroll offset into the page's own scroll container, for content below
 // the fold on mobile: `SHOOT_SCROLL=900 node … dark spending`.
 const SCROLL = Number(process.env.SHOOT_SCROLL ?? 0);
@@ -26,7 +28,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ROUTES = [
   ['dashboard', '/dashboard'],
   ['accounts', '/accounts'],
-  ['accounts-manage', '/accounts/manage'],
+  ['accounts-import', '/accounts/import'],
+  ['accounts-archived', '/accounts/archived'],
   ['spending', '/accounts/spending'],
   ['categories', '/accounts/categories'],
   ['rules', '/accounts/rules'],
@@ -34,6 +37,11 @@ const ROUTES = [
   ['ui-kit', '/ui-kit'],
   ['login', '/login']
 ];
+// Optional extra route with an id in it: `SHOOT_ROUTE=accounts/<id>`. The leading
+// slash is added here, because Git Bash rewrites POSIX-looking arguments.
+const EXTRA_RAW = process.env.SHOOT_ROUTE ?? '';
+const EXTRA_ROUTE = EXTRA_RAW ? `/${EXTRA_RAW.replace(/^\/+/, '')}` : '';
+if (EXTRA_ROUTE) ROUTES.unshift([process.env.SHOOT_ROUTE_NAME ?? 'extra', EXTRA_ROUTE]);
 const VIEWS = [
   ['desktop', 1440, 1000, 1, false],
   ['mobile', 390, 844, 2, true]
@@ -127,6 +135,9 @@ const evaluate = async (expression) => {
 };
 
 await send('Page.enable');
+// A persistent profile would otherwise serve the previous bundle.
+await send('Network.enable');
+await send('Network.setCacheDisabled', { cacheDisabled: true });
 await send('Runtime.enable');
 await mkdir(OUT, { recursive: true });
 
@@ -157,13 +168,25 @@ for (const [label, width, height, dpr, mobile] of VIEWS) {
       screenHeight: height
     });
     if (ONLY && !name.includes(ONLY)) continue;
-    await send('Page.navigate', { url: `${BASE}${route}` });
+    await send('Page.navigate', { url: `${BASE}${route}?t=${Date.now()}` });
     await sleep(2600);
     await evaluate(`document.documentElement.dataset.theme = ${JSON.stringify(THEME)}`);
     await evaluate('document.fonts.ready.then(() => true)');
     await sleep(350);
 
+    // The file input lives inside a dialog, so it only exists after a click opens it.
+    async function attachFile() {
+      await send('DOM.enable');
+      const { root } = await send('DOM.getDocument', { depth: -1 });
+      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' });
+      if (!nodeId) return false;
+      await send('DOM.setFileInputFiles', { nodeId, files: [FILE] });
+      await sleep(3500);
+      return true;
+    }
+
     if (CLICK) {
+      let attached = !FILE;
       for (const raw of CLICK.split(',')) {
         const target = raw.trim();
         if (!target) continue;
@@ -180,7 +203,14 @@ for (const [label, width, height, dpr, mobile] of VIEWS) {
         const clicked = await evaluate(expr);
         if (!clicked) console.log(`  ! no button matching "${target}"`);
         await sleep(1200);
+        if (!attached) attached = await attachFile();
       }
+      if (!attached && FILE) {
+        await attachFile();
+        console.log('  ! no file input on this page');
+      }
+    } else if (FILE) {
+      await attachFile();
     }
 
     if (KEYS) {

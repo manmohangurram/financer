@@ -38,14 +38,14 @@ func TestMigrationsApply(t *testing.T) {
 	if len(versions) == 0 || !strings.HasPrefix(versions[0], "000001_initial_schema") {
 		t.Fatalf("applied migrations = %v, want the baseline first", versions)
 	}
-	if versions[len(versions)-1] != "000009_drop_mail.up.sql" {
+	if versions[len(versions)-1] != "000011_account_archive.up.sql" {
 		t.Fatalf("last migration = %q", versions[len(versions)-1])
 	}
 
 	// The baseline must carry the final columns; a compile/plan check is enough.
 	for _, q := range []string{
 		`SELECT avatar_url, token_version FROM users`,
-		`SELECT total_credit, total_debit, ending_numbers FROM accounts`,
+		`SELECT total_credit, total_debit, ending_numbers, archived_at FROM accounts`,
 		`SELECT clean_name, external_id FROM transactions`,
 		`SELECT scope FROM user_keys`,
 	} {
@@ -80,6 +80,8 @@ func TestMigrationsApply(t *testing.T) {
 		"idx_transfer_links_debit",
 		"idx_rule_conditions_rule",
 		"idx_rule_actions_rule",
+		"idx_statement_mappings_user_name",
+		"idx_statement_mappings_user_updated",
 	} {
 		var exists bool
 		if err := dbs.Write.QueryRow(

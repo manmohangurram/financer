@@ -6,7 +6,7 @@ import { Loader2 } from '@lucide/vue';
 // carries it and the label colour comes from --on-accent so both themes work.
 const props = withDefaults(
   defineProps<{
-    variant?: 'solid' | 'outline' | 'quiet' | 'danger' | 'dangerSolid' | 'icon';
+    variant?: 'solid' | 'outline' | 'quiet' | 'danger' | 'dangerSolid' | 'positive' | 'caution' | 'icon';
     size?: 'sm' | 'md';
     loading?: boolean;
     disabled?: boolean;
@@ -28,6 +28,10 @@ const VARIANTS: Record<string, string> = {
   quiet: 'btn-ghost border-transparent bg-transparent text-ink-soft hover:bg-page-sunk hover:text-ink',
   danger: 'border-debit/30 bg-transparent text-debit hover:bg-debit/10',
   dangerSolid: 'border-transparent bg-debit text-on-accent hover:bg-debit/90',
+  // Two tones that carry meaning rather than emphasis: credit for putting
+  // something back, stamp for retiring it.
+  positive: 'border-credit/40 bg-transparent text-credit hover:border-credit/60 hover:bg-credit/10',
+  caution: 'border-stamp/40 bg-transparent text-stamp hover:border-stamp/60 hover:bg-stamp/10',
   icon: 'btn-ghost border-transparent bg-transparent text-ink-soft hover:bg-page-sunk hover:text-ink'
 };
 

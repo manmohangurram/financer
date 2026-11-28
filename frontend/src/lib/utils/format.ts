@@ -27,6 +27,18 @@ export function formatDate(value: number | string): string {
   return `${d} ${m} ${y}`;
 }
 
+/**
+ * The ledger date in two parts, so the column can be narrow: the day on top, the
+ * month and year beneath it. Everything else keeps the one-line `formatDate`.
+ */
+export function formatDateParts(value: number | string): { day: string; tail: string } {
+  const date = typeof value === 'string' ? new Date(value) : new Date(value * 1000);
+  const day = String(date.getDate()).padStart(2, '0');
+  const m = date.toLocaleDateString('en-US', { month: 'short' });
+  const y = String(date.getFullYear()).slice(-2);
+  return { day, tail: `${m} ${y}` };
+}
+
 export function toLocalDateString(date: Date): string {
   const d = String(date.getDate()).padStart(2, '0');
   const m = String(date.getMonth() + 1).padStart(2, '0');

@@ -77,7 +77,7 @@ for (const theme of ['dark', 'light']) {
     deviceScaleFactor: 1,
     mobile: width < 600
   });
-  await send('Page.navigate', { url: `${pathToFileURL(file).href}?shot=${theme}` });
+  await send('Page.navigate', { url: `${pathToFileURL(file).href}?shot=${theme}&t=${Date.now()}` });
   await sleep(700);
   await evaluate(`document.body.classList.toggle('light', ${theme === 'light'})`);
   await evaluate('document.fonts.ready.then(() => true)');

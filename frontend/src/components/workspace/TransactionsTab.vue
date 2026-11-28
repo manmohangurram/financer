@@ -3,14 +3,18 @@ import { ref } from 'vue';
 import TransactionTable from '@/components/workspace/TransactionTable.vue';
 import { hasActiveFilters, emptyFilters, type TransactionFilters } from '@/lib/utils/transactionFilters';
 
-const props = defineProps<{
-  pagedTxns: any[];
-  filteredCount: number;
-  totalPages: number;
-  categories: any[];
-  allTxns?: any[];
-  accounts?: any[];
-}>();
+const props = withDefaults(
+  defineProps<{
+    pagedTxns: any[];
+    filteredCount: number;
+    totalPages: number;
+    categories: any[];
+    allTxns?: any[];
+    accounts?: any[];
+    readonly?: boolean;
+  }>(),
+  { readonly: false }
+);
 
 const emit = defineEmits<{
   (e: 'edit', txn: any): void;
@@ -64,6 +68,7 @@ function bulkDelete() {
       :selected-ids="selectedIds"
       :transfer-txns="allTxns"
       :accounts="accounts"
+      :readonly="readonly"
       :empty-text="hasActiveFilters(filters) ? 'No transactions match filters' : 'No transactions yet'"
       @toggle-select="toggleSelect"
       @toggle-select-all="toggleSelectAll"
