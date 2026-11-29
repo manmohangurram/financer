@@ -3,22 +3,21 @@ name: CI
 # The merge gate: Go formatting/vet/build/tests/vulnerability scan plus frontend
 # type-check, vitest and build.
 #
-# It runs in three places and nowhere else:
+# It runs in two places and nowhere else:
 #   merge_group  — when a pull request is queued for merging. This is the run that
 #                  decides the merge: green merges, red throws the pull request out
 #                  of the queue and leaves main untouched.
-#   labeled      — once on request, when the `ci` label is applied to a pull request,
-#                  so a branch can be checked without queuing it.
-#   push (main)  — after a merge, which also warms the Go and npm caches every run restores.
+#   labeled      — once on request, when the `ci` label is applied to a pull request.
 #
-# It deliberately does NOT run on every push to a pull request.
+# It does NOT run on every push to a pull request, and it does NOT run again after the
+# merge: the pull request's run is the gate, and rebuilding the same content on main
+# buys nothing. Go and npm caches are keyed by their lock files and shared across
+# branches, so a run here still warms them for the next pull request.
 
 on:
   merge_group:
   pull_request:
     types: [labeled]
-  push:
-    branches: [main]
 
 jobs:
   backend:
