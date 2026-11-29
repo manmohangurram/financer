@@ -78,16 +78,20 @@ There is no config directory — configuration is env-only. Migrations and the t
 
 ### When CI runs
 
-CI deliberately does **not** run on every push to a pull request. The merge is the gate.
+CI deliberately does **not** run on every push to a pull request, and does **not** run again on `main` after the merge. The pull request's run is the gate; rebuilding the same content after it lands buys nothing.
 
 | Event                   | Fired by                                     | Purpose                                                                                 |
 | ----------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `merge_group`           | queueing a pull request ("Merge when ready") | the gate — a red run refuses the merge. Used once the merge queue is enabled on `main`. |
-| `pull_request: labeled` | applying the `ci` label                      | one on-demand run for a branch, without queuing it                                      |
-| `push: main`            | every merge                                  | post-merge check, and it warms the Go/npm caches the next run restores                  |
+| `pull_request: labeled` | applying the `ci` label                      | the run that gates the merge today                                                      |
 
 Because the required checks only report when triggered, a pull request cannot merge until the `ci` label has produced
 a green `backend` and `frontend` run — or until it passes through the merge queue.
+
+One consequence worth knowing: a **squash merge** produces a commit that was never built. The content is the same as
+the green pull request, but the exact SHA on `main` has no CI run against it. A merge queue would close that gap; the
+label flow accepts it, and caches are keyed by lock files and shared across branches, so the next pull request is not
+starting cold.
 
 ### Branch protection
 
