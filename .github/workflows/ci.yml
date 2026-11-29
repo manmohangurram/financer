@@ -1,16 +1,28 @@
 name: CI
 
 # The merge gate: Go formatting/vet/build/tests/vulnerability scan plus frontend
-# type-check, vitest and build. Runs on pull requests, and on pushes to main
-# because that run warms the Go and npm caches every PR restores.
+# type-check, vitest and build.
+#
+# It runs in three places and nowhere else:
+#   merge_group  — when a pull request is queued for merging. This is the run that
+#                  decides the merge: green merges, red throws the pull request out
+#                  of the queue and leaves main untouched.
+#   labeled      — once on request, when the `ci` label is applied to a pull request,
+#                  so a branch can be checked without queuing it.
+#   push (main)  — after a merge, which also warms the Go and npm caches every run restores.
+#
+# It deliberately does NOT run on every push to a pull request.
 
 on:
+  merge_group:
   pull_request:
+    types: [labeled]
   push:
     branches: [main]
 
 jobs:
   backend:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'ci'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -47,6 +59,7 @@ jobs:
         run: govulncheck ./...
 
   frontend:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'ci'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
