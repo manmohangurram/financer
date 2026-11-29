@@ -66,15 +66,40 @@ There is no config directory — configuration is env-only. Migrations and the t
 
 ## 3. Required repo files for CI/CD
 
-| File                                   | Purpose                                                                      |
-| -------------------------------------- | ---------------------------------------------------------------------------- |
-| `.github/workflows/ci.yml`             | PR gate: gofmt/vet/build/test/govulncheck + frontend type-check/vitest/build |
-| `.github/workflows/docker-publish.yml` | Release: build + push the arm64 image to GHCR when a `v*` tag is created     |
-| `.github/workflows/prune-packages.yml` | Weekly: delete old image versions from GHCR (keeps the newest 5 releases)    |
-| `Dockerfile`                           | Multi-stage build (frontend + Go + runtime)                                  |
-| `.dockerignore`                        | Exclude `target/`, `data/`, `node_modules/`, `.git` from build context       |
-| `go.mod` / `go.sum`                    | Pinned Go toolchain version and module checksums                             |
-| `db/migrations/`                       | Embedded single-baseline schema — applied at boot on a fresh database        |
+| File                                   | Purpose                                                                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `.github/workflows/ci.yml`             | Merge gate: gofmt/vet/build/test/govulncheck + frontend type-check/vitest/build. Runs on merge, not on every commit. |
+| `.github/workflows/docker-publish.yml` | Release: build + push the arm64 image to GHCR when a `v*` tag is created                                             |
+| `.github/workflows/prune-packages.yml` | Weekly: delete old image versions from GHCR (keeps the newest 5 releases)                                            |
+| `Dockerfile`                           | Multi-stage build (frontend + Go + runtime)                                                                          |
+| `.dockerignore`                        | Exclude `target/`, `data/`, `node_modules/`, `.git` from build context                                               |
+| `go.mod` / `go.sum`                    | Pinned Go toolchain version and module checksums                                                                     |
+| `db/migrations/`                       | Embedded single-baseline schema — applied at boot on a fresh database                                                |
+
+### When CI runs
+
+CI deliberately does **not** run on every push to a pull request. The merge is the gate.
+
+| Event                   | Fired by                                     | Purpose                                                                                 |
+| ----------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `merge_group`           | queueing a pull request ("Merge when ready") | the gate — a red run refuses the merge. Used once the merge queue is enabled on `main`. |
+| `pull_request: labeled` | applying the `ci` label                      | one on-demand run for a branch, without queuing it                                      |
+| `push: main`            | every merge                                  | post-merge check, and it warms the Go/npm caches the next run restores                  |
+
+Because the required checks only report when triggered, a pull request cannot merge until the `ci` label has produced
+a green `backend` and `frontend` run — or until it passes through the merge queue.
+
+### Branch protection
+
+`main` is protected by a repository ruleset named `main`:
+
+- pull requests required, zero approving reviews (solo maintainer), merge/squash/rebase allowed;
+- required status checks: `backend`, `frontend`;
+- force pushes (`non_fast_forward`) and branch deletion refused, with no bypass actors.
+
+Merge queue is **not** enabled yet: the API rejects the `merge_queue` rule for this repository. Enable it in
+**Settings → Rules → main → Require merge queue** if the option is offered; the workflow already listens for
+`merge_group`, so no further change is needed.
 
 ---
 
